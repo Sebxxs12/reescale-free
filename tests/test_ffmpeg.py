@@ -1,11 +1,12 @@
 """Unit tests for FFmpeg's baseline encoding command builder."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from reescale_free.adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError
-from reescale_free.domain.models import JobSettings, MediaInfo
+from reescale_free.domain.models import JobSettings, MediaInfo, ScanType
 
 pytestmark = pytest.mark.unit
 
@@ -63,6 +64,28 @@ def test_command_uses_x264_crf_and_force_overwrite() -> None:
     assert command[command.index("-crf") + 1] == "23"
     assert "-y" in command
     assert "-n" not in command
+
+
+def test_progressive_auto_command_has_no_preprocessing_filters() -> None:
+    command = FFmpegCommandBuilder("ffmpeg").build(
+        Path("input.mkv"),
+        Path("output.mkv"),
+        replace(_media_info(), scan_type=ScanType.PROGRESSIVE),
+        JobSettings(engine="lanczos", deinterlace="auto"),
+    )
+    assert command[command.index("-vf") + 1] == "scale=1440:1080:flags=lanczos,setsar=1"
+
+
+def test_selected_preprocessing_filters_precede_scaling() -> None:
+    command = FFmpegCommandBuilder("ffmpeg").build(
+        Path("input.mkv"),
+        Path("output.mkv"),
+        replace(_media_info(), scan_type=ScanType.INTERLACED),
+        JobSettings(engine="lanczos", denoise=True),
+    )
+    assert command[command.index("-vf") + 1] == (
+        "bwdif,hqdn3d=1.5:1.5:6:6,scale=1440:1080:flags=lanczos,setsar=1"
+    )
 
 
 @pytest.mark.parametrize("crf", [-1, 52])

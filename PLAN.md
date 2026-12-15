@@ -118,12 +118,14 @@ reference and the fallback path.
 **Goal:** remove interlacing and telecine so the AI does not amplify them.
 
 **Deliverables**
-- `preprocess.py`: build filter chains
-  - progressive: none
-  - interlaced: `bwdif` (default) or `yadif`
+- `domain/filters.py`: choose filter chains from scan type and job settings
+  - progressive: no deinterlace filters
+  - interlaced: `bwdif` (default)
   - telecined: `fieldmatch,decimate` (23.976 fps result)
-  - optional light denoise (`hqdn3d` preset, off by default)
-- `--deinterlace auto|off|force` using Phase 2 detection
+  - optional light denoise (`hqdn3d`, off by default)
+- Apply the selected chain before Lanczos scaling in `adapters/ffmpeg.py`
+- `--deinterlace auto|off|force` uses Phase 2 detection; `--denoise` opts into
+  the light denoise filter
 
 **Acceptance tests**
 - unit: filter chain selection for every scan type and flag combination

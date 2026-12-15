@@ -69,6 +69,17 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument("--target", type=int, default=1080, help="output height")
             command.add_argument(
+                "--deinterlace",
+                choices=("auto", "off", "force"),
+                default="auto",
+                help="pre-processing mode (default: auto)",
+            )
+            command.add_argument(
+                "--denoise",
+                action="store_true",
+                help="apply the light hqdn3d denoiser",
+            )
+            command.add_argument(
                 "--codec",
                 choices=("libx265", "libx264"),
                 default="libx265",
@@ -135,6 +146,8 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                 engine=args.engine,
                 codec=args.codec,
                 crf=args.crf,
+                deinterlace=args.deinterlace,
+                denoise=args.denoise,
             ),
             reader=FFprobeAdapter(runner, ffprobe),
             scan_detector=FFmpegIdetAdapter(runner, ffmpeg),

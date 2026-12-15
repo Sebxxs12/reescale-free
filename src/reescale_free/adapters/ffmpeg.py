@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..domain.aspect import target_dimensions
+from ..domain.filters import choose_filter_chain
 from ..domain.models import JobSettings, MediaInfo
 
 SUPPORTED_VIDEO_CODECS = frozenset({"libx264", "libx265"})
@@ -46,6 +47,16 @@ class FFmpegCommandBuilder:
         except ValueError as exc:
             raise FFmpegCommandError(str(exc)) from exc
 
+        try:
+            filters = choose_filter_chain(
+                media_info.scan_type,
+                deinterlace=settings.deinterlace,
+                denoise=settings.denoise,
+            )
+        except ValueError as exc:
+            raise FFmpegCommandError(str(exc)) from exc
+        filters = (*filters, f"scale={width}:{height}:flags=lanczos", "setsar=1")
+
         return (
             self._executable,
             "-hide_banner",
@@ -64,7 +75,7 @@ class FFmpegCommandBuilder:
             "-map_chapters",
             "0",
             "-vf",
-            f"scale={width}:{height}:flags=lanczos,setsar=1",
+            ",".join(filters),
             "-c:v",
             settings.codec,
             "-pix_fmt",
