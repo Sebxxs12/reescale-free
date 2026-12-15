@@ -41,8 +41,10 @@ Immutable dataclasses and pure functions.
 
 - `models.py`: `MediaInfo` (including field order, SAR/DAR and streams),
   `StreamInfo`, `JobSettings`, `ScanType`, `CommandResult`.
-- Later phases add: aspect-ratio math (Phase 3), filter-chain selection
-  (Phase 4), the `Plan` model and chunking (Phase 5/6).
+- `aspect.py` (Phase 3): display-aspect-preserving target dimensions, including
+  anamorphic sample aspect ratios.
+- Later phases add: filter-chain selection (Phase 4), the `Plan` model and
+  chunking (Phase 5/6).
 
 Everything here is unit-testable without FFmpeg, a GPU or a filesystem.
 
@@ -53,6 +55,7 @@ Protocols describing what the application needs from the outside:
 - `CommandRunner`: the only way external processes are started.
 - `ToolLocator`: finds executables (`ffmpeg`, `ffprobe`, `realesrgan-ncnn-vulkan`).
 - `MediaInfoReader` and `ScanTypeDetector`: test seams used by the probe use case.
+- `EncodeCommandBuilder`: creates the encode command for the application use case.
 - `UpscaleEngine`: a way of upscaling a directory of frames. There are two
   planned implementations (Lanczos and Real-ESRGAN), which is the reason it is
   a Protocol and not a plain module.
@@ -64,9 +67,9 @@ Everything else is plain modules and functions.
 ### `adapters/`
 
 The real implementations: subprocess runner, PATH lookup, ffprobe JSON parser,
-FFmpeg `idet` scan detector, command builders, Real-ESRGAN wrapper, JSON state
-file. Adapters may be tested against the real tools (`integration` and `slow`
-markers).
+FFmpeg `idet` scan detector and Lanczos encode command builder, Real-ESRGAN
+wrapper, JSON state file. Adapters may be tested against the real tools
+(`integration` and `slow` markers).
 
 ### `app/`
 
@@ -74,7 +77,8 @@ Use cases orchestrating domain logic through ports.
 
 - `doctor` (Phase 1): checks the environment.
 - `probe` (Phase 2): combines metadata and scan-type ports into `MediaInfo`.
-- `planner` (Phase 3 onward): turns `MediaInfo` + `JobSettings` into an
+- `upscale` (Phase 3): probes a source, builds a Lanczos command, and executes it.
+- `planner` (later phases): turns `MediaInfo` + `JobSettings` into an
   immutable `Plan`, a list of steps with their exact commands, as data.
 - `executor` (Phase 5/6): runs a `Plan`, handling chunks, resume and progress.
 - `batch` (Phase 7): runs many files through the executor.

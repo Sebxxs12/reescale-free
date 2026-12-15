@@ -87,16 +87,20 @@ reescale-free doctor
 reescale-free probe episode01.mkv
 reescale-free probe episode01.mkv --json
 
-# Upscale a single file to 1080p
-reescale-free upscale episode01.mkv -o episode01_1080p.mkv
+# Upscale a single file to 1080p with Lanczos
+reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine lanczos
+
+# Preview the exact FFmpeg command without encoding
+reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine lanczos --dry-run
 
 # Upscale a whole folder
 reescale-free batch ./episodes --out ./episodes_1080p --target 1080
 ```
 
-`doctor` and `probe` are implemented. The upscale and batch commands and their
-options (`--target`, `--model`, `--scale`, `--crf`, `--codec`,
-`--deinterlace auto|off|force`, `--denoise`, `--resume`, `--dry-run`) are planned.
+`doctor`, `probe`, and the Lanczos `upscale` command are implemented. Upscale
+supports `--target`, `--codec`, `--crf`, `--dry-run`, and `--force` (required
+to replace an existing output). The Real-ESRGAN options and batch command are
+planned.
 
 ## Project layout
 
@@ -104,10 +108,10 @@ options (`--target`, `--model`, `--scale`, `--crf`, `--codec`,
 reescale-free/
 ├── src/reescale_free/
 │   ├── cli.py             # thin CLI and composition root (wires adapters into use cases)
-│   ├── domain/            # pure models and logic, no I/O
+│   ├── domain/            # pure models, aspect math, and logic; no I/O
 │   ├── ports.py           # interfaces (Protocols) the app depends on
 │   ├── adapters/          # ffmpeg/ffprobe, Real-ESRGAN, subprocess, state file
-│   ├── app/               # use cases: doctor, probe, planner, executor, batch
+│   ├── app/               # use cases: doctor, probe, upscale, planner, executor, batch
 │   └── config/            # settings files and profiles
 ├── tests/                 # pytest suite (includes architecture rules)
 ├── docs/ARCHITECTURE.md   # layers, dependency rules, design decisions

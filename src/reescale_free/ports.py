@@ -40,6 +40,20 @@ class ScanTypeDetector(Protocol):
     def detect(self, path: Path, *, field_order: str) -> ScanType: ...
 
 
+class EncodeCommandBuilder(Protocol):
+    """Builds a no-shell command that encodes a source media file."""
+
+    def build(
+        self,
+        input_path: Path,
+        output_path: Path,
+        media_info: MediaInfo,
+        settings: JobSettings,
+        *,
+        force: bool,
+    ) -> tuple[str, ...]: ...
+
+
 class UpscaleEngine(Protocol):
     """A way of turning a directory of low-res frames into high-res frames."""
 

@@ -9,17 +9,22 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
+from .adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError
 from .adapters.ffprobe import FFprobeAdapter, FFprobeError
 from .adapters.idet import FFmpegIdetAdapter, ScanDetectionError
 from .adapters.runner import SubprocessRunner
 from .adapters.tools import PathToolLocator
 from .app.doctor import format_report, run_doctor
 from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
+from .app.upscale import UpscaleError, upscale_lanczos
+from .domain.models import JobSettings
 
 PROG = "reescale-free"
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
@@ -32,7 +37,7 @@ SUBCOMMANDS: dict[str, tuple[str, int]] = {
     "batch": ("Upscale every file in a folder", 7),
     "compare": ("Compare two videos", 8),
 }
-IMPLEMENTED = frozenset({"doctor", "probe"})
+IMPLEMENTED = frozenset({"doctor", "probe", "upscale"})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,6 +58,25 @@ def build_parser() -> argparse.ArgumentParser:
         elif name == "probe":
             command.add_argument("file", type=Path, help="input media file")
             command.add_argument("--json", action="store_true", help="print machine-readable JSON")
+        elif name == "upscale":
+            command.add_argument("file", type=Path, help="input media file")
+            command.add_argument("-o", "--output", required=True, type=Path, help="output video")
+            command.add_argument(
+                "--engine",
+                choices=("lanczos",),
+                default="lanczos",
+                help="upscaling engine (default: lanczos)",
+            )
+            command.add_argument("--target", type=int, default=1080, help="output height")
+            command.add_argument(
+                "--codec",
+                choices=("libx265", "libx264"),
+                default="libx265",
+                help="video encoder (default: libx265)",
+            )
+            command.add_argument("--crf", type=int, default=20, help="constant quality value")
+            command.add_argument("--dry-run", action="store_true", help="print the command only")
+            command.add_argument("--force", action="store_true", help="replace an existing output")
     return parser
 
 
@@ -91,6 +115,52 @@ def _cmd_probe(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_upscale(args: argparse.Namespace) -> int:
+    try:
+        runner = SubprocessRunner()
+        locator = PathToolLocator()
+        ffprobe = locator.which("ffprobe")
+        if ffprobe is None:
+            raise UpscaleError(
+                "ffprobe was not found on PATH; run `reescale-free doctor` for help."
+            )
+        ffmpeg = locator.which("ffmpeg")
+        if ffmpeg is None:
+            raise UpscaleError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
+        command = upscale_lanczos(
+            args.file,
+            args.output,
+            JobSettings(
+                target_height=args.target,
+                engine=args.engine,
+                codec=args.codec,
+                crf=args.crf,
+            ),
+            reader=FFprobeAdapter(runner, ffprobe),
+            scan_detector=FFmpegIdetAdapter(runner, ffmpeg),
+            command_builder=FFmpegCommandBuilder(ffmpeg),
+            runner=runner,
+            force=args.force,
+            dry_run=args.dry_run,
+        )
+    except (UpscaleError, ProbeError, FFprobeError, ScanDetectionError, FFmpegCommandError) as exc:
+        print(f"upscale: {exc}", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        print(format_command(command))
+    else:
+        print(f"Created {args.output}")
+    return 0
+
+
+def format_command(command: Sequence[str]) -> str:
+    """Render a command for display without using it for process execution."""
+    if os.name == "nt":
+        return subprocess.list2cmdline(list(command))
+    return shlex.join(command)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -103,6 +173,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_doctor(args)
     if args.command == "probe":
         return _cmd_probe(args)
+    if args.command == "upscale":
+        return _cmd_upscale(args)
 
     phase = SUBCOMMANDS[args.command][1]
     print(
