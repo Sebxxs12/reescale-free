@@ -1,0 +1,21 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "mpeg2video",
+      "codec_type": "video",
+      "width": 720,
+      "height": 480,
+      "pix_fmt": "yuv420p",
+      "field_order": "tt",
+      "sample_aspect_ratio": "8:9",
+      "display_aspect_ratio": "4:3",
+      "r_frame_rate": "30000/1001",
+      "avg_frame_rate": "30000/1001",
+      "duration": "42.042"
+    }
+  ],
+  "format": {
+    "duration": "42.042"
+  }
+}

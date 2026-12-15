@@ -39,8 +39,8 @@ use cases. Tests hand fakes to the same use cases.
 
 Immutable dataclasses and pure functions.
 
-- `models.py`: `MediaInfo`, `StreamInfo`, `JobSettings`, `ScanType`,
-  `CommandResult`.
+- `models.py`: `MediaInfo` (including field order, SAR/DAR and streams),
+  `StreamInfo`, `JobSettings`, `ScanType`, `CommandResult`.
 - Later phases add: aspect-ratio math (Phase 3), filter-chain selection
   (Phase 4), the `Plan` model and chunking (Phase 5/6).
 
@@ -52,6 +52,7 @@ Protocols describing what the application needs from the outside:
 
 - `CommandRunner`: the only way external processes are started.
 - `ToolLocator`: finds executables (`ffmpeg`, `ffprobe`, `realesrgan-ncnn-vulkan`).
+- `MediaInfoReader` and `ScanTypeDetector`: test seams used by the probe use case.
 - `UpscaleEngine`: a way of upscaling a directory of frames. There are two
   planned implementations (Lanczos and Real-ESRGAN), which is the reason it is
   a Protocol and not a plain module.
@@ -62,15 +63,17 @@ Everything else is plain modules and functions.
 
 ### `adapters/`
 
-The real implementations: subprocess runner, PATH lookup, ffprobe/ffmpeg command
-builders, Real-ESRGAN wrapper, JSON state file. Adapters may be tested against
-the real tools (`integration` and `slow` markers).
+The real implementations: subprocess runner, PATH lookup, ffprobe JSON parser,
+FFmpeg `idet` scan detector, command builders, Real-ESRGAN wrapper, JSON state
+file. Adapters may be tested against the real tools (`integration` and `slow`
+markers).
 
 ### `app/`
 
 Use cases orchestrating domain logic through ports.
 
 - `doctor` (Phase 1): checks the environment.
+- `probe` (Phase 2): combines metadata and scan-type ports into `MediaInfo`.
 - `planner` (Phase 3 onward): turns `MediaInfo` + `JobSettings` into an
   immutable `Plan`, a list of steps with their exact commands, as data.
 - `executor` (Phase 5/6): runs a `Plan`, handling chunks, resume and progress.

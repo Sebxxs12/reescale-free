@@ -1,0 +1,19 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "ffv1",
+      "codec_type": "video",
+      "width": 320,
+      "height": 240,
+      "pix_fmt": "yuv420p",
+      "field_order": "progressive",
+      "r_frame_rate": "24/1",
+      "avg_frame_rate": "24/1",
+      "duration": "1.0"
+    }
+  ],
+  "format": {
+    "duration": "1.0"
+  }
+}

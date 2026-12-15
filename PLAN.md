@@ -70,11 +70,12 @@ Test markers: `unit` (pure Python, fast), `integration` (needs FFmpeg),
 **Goal:** understand the input before touching it.
 
 **Deliverables**
-- `probe.py`: run `ffprobe -print_format json`, return a typed `MediaInfo`
-  (width, height, fps, duration, codec, pix_fmt, audio/subtitle streams,
-  `field_order`, SAR/DAR)
-- Heuristic scan-type detection (progressive / interlaced / telecined) using
-  FFmpeg `idet` on a sampled segment
+- `adapters/ffprobe.py`: run `ffprobe -print_format json` and parse a typed
+  `MediaInfo` (width, height, fps, duration, codec, pix_fmt, audio/subtitle
+  streams, `field_order`, SAR/DAR)
+- `adapters/idet.py`: infer progressive / interlaced / telecined scan type
+  from FFmpeg `idet` counts and stream field-order metadata on a bounded sample
+- `app/probe.py`: coordinate metadata reading and scan detection through ports
 - `reescale-free probe FILE [--json]`
 
 **Acceptance tests**

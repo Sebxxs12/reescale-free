@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from .domain.models import CommandResult, JobSettings
+from .domain.models import CommandResult, JobSettings, MediaInfo, ScanType
 
 
 class CommandRunner(Protocol):
@@ -26,6 +26,18 @@ class ToolLocator(Protocol):
     def which(self, name: str) -> str | None:
         """Return the full path of ``name`` or ``None`` if it is not available."""
         ...
+
+
+class MediaInfoReader(Protocol):
+    """Reads typed media metadata from an input file."""
+
+    def read(self, path: Path) -> MediaInfo: ...
+
+
+class ScanTypeDetector(Protocol):
+    """Infers a video's scan type from a sampled segment."""
+
+    def detect(self, path: Path, *, field_order: str) -> ScanType: ...
 
 
 class UpscaleEngine(Protocol):

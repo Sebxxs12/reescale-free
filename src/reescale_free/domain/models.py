@@ -47,7 +47,7 @@ class StreamInfo:
 
 @dataclass(frozen=True)
 class MediaInfo:
-    """What we know about an input file (filled in by the probe, Phase 2)."""
+    """What we know about an input media file."""
 
     path: Path
     width: int
@@ -59,6 +59,8 @@ class MediaInfo:
     scan_type: ScanType = ScanType.UNKNOWN
     sar: tuple[int, int] = (1, 1)
     streams: tuple[StreamInfo, ...] = field(default_factory=tuple)
+    field_order: str = "unknown"
+    dar: tuple[int, int] = (1, 1)
 
 
 @dataclass(frozen=True)
