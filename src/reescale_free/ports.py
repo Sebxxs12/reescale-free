@@ -1,0 +1,46 @@
+"""Ports: the interfaces the application layer depends on.
+
+Adapters implement these; tests replace them with fakes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Protocol
+
+from .domain.models import CommandResult, JobSettings
+
+
+class CommandRunner(Protocol):
+    """The only way the program starts external processes."""
+
+    def run(self, args: Sequence[str], *, timeout: float | None = None) -> CommandResult:
+        """Run ``args`` (never through a shell) and return its result."""
+        ...
+
+
+class ToolLocator(Protocol):
+    """Finds executables on the machine."""
+
+    def which(self, name: str) -> str | None:
+        """Return the full path of ``name`` or ``None`` if it is not available."""
+        ...
+
+
+class UpscaleEngine(Protocol):
+    """A way of turning a directory of low-res frames into high-res frames."""
+
+    name: str
+
+    def upscale_frames(self, src: Path, dst: Path, settings: JobSettings) -> None: ...
+
+
+class StateStore(Protocol):
+    """Persists job progress so an interrupted run can resume."""
+
+    def load(self) -> dict[str, Any] | None: ...
+
+    def save(self, state: dict[str, Any]) -> None: ...
+
+    def clear(self) -> None: ...
