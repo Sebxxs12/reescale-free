@@ -20,8 +20,9 @@ OPTIONAL_REASONS = {
 }
 
 _VERSION_RE = re.compile(r"^(?:ffmpeg|ffprobe) version\s+(\S+)", re.MULTILINE)
-# Flags column (3-6 characters of capitals and dots), then a name starting with a word character.
-_ENTRY_RE = re.compile(r"^[ \t]*[A-Z.]{3,6}[ \t]+(\w[\w.+-]*)", re.MULTILINE)
+# Flags column, then a name starting with a word character. The column is 3 characters in
+# `-filters` up to FFmpeg 7 ("TS."), 2 in FFmpeg 8 ("TS"), and 6 in `-encoders` ("V....D").
+_ENTRY_RE = re.compile(r"^[ \t]*[A-Z.]{2,6}[ \t]+(\w[\w.+-]*)", re.MULTILINE)
 
 
 class CheckStatus(Enum):

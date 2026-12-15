@@ -67,6 +67,26 @@ FILTERS_OUT = """Filters:
 """
 
 
+# FFmpeg 8 prints a 2-character flags column in `-filters` (captured from a CI runner).
+FILTERS_OUT_V8 = """Filters:
+  T.. = Timeline support
+  .S. = Slice threading
+  A = Audio input/output
+  V = Video input/output
+  N = Dynamic number and/or type of input/output
+  | = Source or sink filter
+ TS aap               AA->A      Apply Affine Projection algorithm to first audio stream.
+ .. abench            A->A       Benchmark part of a filtergraph.
+ TS bwdif             V->V       Deinterlace the input image.
+ .. decimate          N->V       Decimate frames (post field matching filter).
+ .. fieldmatch        N->V       Field matching for inverse telecine.
+ TS hqdn3d            V->V       Apply a High Quality 3D Denoiser.
+ .. idet              V->V       Interlace detect Filter.
+ .. scale             V->V       Scale the input video size and/or convert the image format.
+ TS yadif             V->V       Deinterlace the input image.
+"""
+
+
 def healthy_environment(
     realesrgan: str | None = "/opt/rs/realesrgan-ncnn-vulkan",
     encoders: str = ENCODERS_OUT,

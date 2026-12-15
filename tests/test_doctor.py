@@ -2,7 +2,15 @@
 
 import pytest
 
-from fakes import ENCODERS_OUT, FILTERS_OUT, FakeLocator, FakeRunner, healthy_environment, ok
+from fakes import (
+    ENCODERS_OUT,
+    FILTERS_OUT,
+    FILTERS_OUT_V8,
+    FakeLocator,
+    FakeRunner,
+    healthy_environment,
+    ok,
+)
 from reescale_free.app.doctor import format_report, run_doctor
 from reescale_free.domain.models import CommandResult
 from reescale_free.domain.tooling import CheckStatus, DoctorReport
@@ -33,6 +41,13 @@ def test_missing_ffmpeg_fails_with_hint_and_skips_dependent_checks() -> None:
     assert ffmpeg.status is CheckStatus.FAIL
     assert "brew" in ffmpeg.hint
     assert not any(c.name.startswith(("encoder", "filter")) for c in report.checks)
+
+
+def test_ffmpeg8_filter_listing_format_passes() -> None:
+    runner, locator = healthy_environment(filters=FILTERS_OUT_V8)
+    report = run_doctor(runner, locator)
+    assert report.ok
+    assert report.warnings == ()
 
 
 def test_missing_ffprobe_fails() -> None:

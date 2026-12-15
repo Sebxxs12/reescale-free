@@ -2,7 +2,7 @@
 
 import pytest
 
-from fakes import ENCODERS_OUT, FILTERS_OUT
+from fakes import ENCODERS_OUT, FILTERS_OUT, FILTERS_OUT_V8
 from reescale_free.domain.tooling import (
     Check,
     CheckStatus,
@@ -47,6 +47,14 @@ def test_parse_filters_listing() -> None:
     # The filters listing has no "------" separator; legend lines must still be skipped.
     assert "=" not in names
     assert "Timeline" not in names
+    assert len(names) == 9
+
+
+def test_parse_filters_listing_ffmpeg8_two_char_flags() -> None:
+    names = parse_listing_names(FILTERS_OUT_V8)
+    assert {"bwdif", "decimate", "fieldmatch", "hqdn3d", "idet", "scale", "yadif"} <= names
+    assert {"aap", "abench"} <= names
+    assert "=" not in names
     assert len(names) == 9
 
 
