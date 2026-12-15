@@ -19,15 +19,17 @@ from . import __version__
 from .adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError
 from .adapters.ffprobe import FFprobeAdapter, FFprobeError
 from .adapters.idet import FFmpegIdetAdapter, ScanDetectionError
+from .adapters.realesrgan import RealESRGANEngine, RealESRGANError
 from .adapters.runner import SubprocessRunner
 from .adapters.tools import PathToolLocator
 from .app.doctor import format_report, run_doctor
 from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
-from .app.upscale import UpscaleError, upscale_lanczos
+from .app.upscale import UpscaleError, upscale_lanczos, upscale_realesrgan
 from .domain.models import JobSettings
 
 PROG = "reescale-free"
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
+REALESRGAN_BINARY = "realesrgan-ncnn-vulkan"
 
 # Subcommand name -> (help text, phase in which it gets implemented)
 SUBCOMMANDS: dict[str, tuple[str, int]] = {
@@ -63,11 +65,41 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("-o", "--output", required=True, type=Path, help="output video")
             command.add_argument(
                 "--engine",
-                choices=("lanczos",),
+                choices=("realesrgan", "lanczos"),
                 default="lanczos",
                 help="upscaling engine (default: lanczos)",
             )
+            command.add_argument(
+                "--realesrgan-path",
+                metavar="PATH",
+                help=f"path to {REALESRGAN_BINARY} (or set {REALESRGAN_ENV})",
+            )
             command.add_argument("--target", type=int, default=1080, help="output height")
+            command.add_argument(
+                "--model",
+                default="realesr-animevideov3",
+                help="Real-ESRGAN model (default: realesr-animevideov3)",
+            )
+            command.add_argument(
+                "--scale",
+                type=int,
+                choices=(2, 3, 4),
+                default=2,
+                help="Real-ESRGAN model scale (default: 2)",
+            )
+            command.add_argument("--gpu", type=int, default=0, help="Real-ESRGAN GPU id")
+            command.add_argument(
+                "--tile-size",
+                type=int,
+                default=0,
+                help="Real-ESRGAN tile size (0 lets the engine choose)",
+            )
+            command.add_argument(
+                "--frame-format",
+                choices=("png", "jpg"),
+                default="png",
+                help="temporary frame format (default: png)",
+            )
             command.add_argument(
                 "--deinterlace",
                 choices=("auto", "off", "force"),
@@ -138,30 +170,77 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
         ffmpeg = locator.which("ffmpeg")
         if ffmpeg is None:
             raise UpscaleError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
-        command = upscale_lanczos(
-            args.file,
-            args.output,
-            JobSettings(
-                target_height=args.target,
-                engine=args.engine,
-                codec=args.codec,
-                crf=args.crf,
-                deinterlace=args.deinterlace,
-                denoise=args.denoise,
-            ),
-            reader=FFprobeAdapter(runner, ffprobe),
-            scan_detector=FFmpegIdetAdapter(runner, ffmpeg),
-            command_builder=FFmpegCommandBuilder(ffmpeg),
-            runner=runner,
-            force=args.force,
-            dry_run=args.dry_run,
+        settings = JobSettings(
+            target_height=args.target,
+            engine=args.engine,
+            model=args.model,
+            scale=args.scale,
+            codec=args.codec,
+            crf=args.crf,
+            deinterlace=args.deinterlace,
+            denoise=args.denoise,
+            gpu_id=args.gpu,
+            tile_size=args.tile_size,
+            frame_format=args.frame_format,
         )
-    except (UpscaleError, ProbeError, FFprobeError, ScanDetectionError, FFmpegCommandError) as exc:
+        reader = FFprobeAdapter(runner, ffprobe)
+        scan_detector = FFmpegIdetAdapter(runner, ffmpeg)
+        command_builder = FFmpegCommandBuilder(ffmpeg)
+        commands: tuple[tuple[str, ...], ...]
+        if args.engine == "lanczos":
+            commands = (
+                upscale_lanczos(
+                    args.file,
+                    args.output,
+                    settings,
+                    reader=reader,
+                    scan_detector=scan_detector,
+                    command_builder=command_builder,
+                    runner=runner,
+                    force=args.force,
+                    dry_run=args.dry_run,
+                ),
+            )
+        else:
+            realesrgan = (
+                args.realesrgan_path
+                or os.environ.get(REALESRGAN_ENV)
+                or locator.which(REALESRGAN_BINARY)
+            )
+            if realesrgan is None:
+                raise UpscaleError(
+                    f"{REALESRGAN_BINARY} was not found on PATH; "
+                    f"use --realesrgan-path or set {REALESRGAN_ENV}."
+                )
+            commands = upscale_realesrgan(
+                args.file,
+                args.output,
+                settings,
+                reader=reader,
+                scan_detector=scan_detector,
+                command_builder=command_builder,
+                engine=RealESRGANEngine(runner, realesrgan),
+                runner=runner,
+                force=args.force,
+                dry_run=args.dry_run,
+            )
+    except (
+        OSError,
+        UpscaleError,
+        RealESRGANError,
+        ProbeError,
+        FFprobeError,
+        ScanDetectionError,
+        FFmpegCommandError,
+    ) as exc:
         print(f"upscale: {exc}", file=sys.stderr)
         return 1
 
     if args.dry_run:
-        print(format_command(command))
+        if len(commands) == 1:
+            print(format_command(commands[0]))
+        else:
+            print("\n".join(format_command(command) for command in commands))
     else:
         print(f"Created {args.output}")
     return 0

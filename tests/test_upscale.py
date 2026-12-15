@@ -202,7 +202,9 @@ def test_upscale_cli_dry_run_prints_encode_command(
 
     printed = capsys.readouterr().out
     assert "ffmpeg" in printed
-    assert "bwdif,hqdn3d=1.5:1.5:6:6,scale=1280:720:flags=lanczos,setsar=1" in printed
+    assert (
+        "bwdif=mode=send_field,hqdn3d=1.5:1.5:6:6,scale=1280:720:flags=lanczos,setsar=1" in printed
+    )
     assert str(output) in printed
     assert len(runner.calls) == 2
     assert not output.exists()

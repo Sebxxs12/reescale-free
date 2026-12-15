@@ -34,10 +34,10 @@ fully scriptable pipeline built on **FFmpeg** and **Real-ESRGAN**
  [1] Probe          ffprobe: resolution, fps, scan type, audio/subtitle tracks
      |
      v
- [2] Pre-process    deinterlace (bwdif/yadif) or IVTC (fieldmatch + decimate),
+ [2] Pre-process    deinterlace (bwdif) or IVTC (fieldmatch + decimate),
      |              optional light denoise
      v
- [3] Upscale        Real-ESRGAN (ncnn-vulkan), 2x or 4x model pass
+ [3] Upscale        Real-ESRGAN (ncnn-vulkan), 2x/3x/4x model pass
      |
      v
  [4] Fit            Lanczos resize to exact target (e.g. 1920x1080)
@@ -64,7 +64,8 @@ duplicate frames. AI upscalers amplify these defects instead of hiding them, so
 - Python 3.10+
 - [FFmpeg](https://ffmpeg.org/) and `ffprobe` available in `PATH`
 - [`realesrgan-ncnn-vulkan`](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan)
-  binary (with the `realesr-animevideov3` model files)
+  binary (with the model files for the selected `--model`; default:
+  `realesr-animevideov3`)
 - A Vulkan-capable GPU (recommended). CPU-only works but is very slow.
 
 ## Installation
@@ -87,20 +88,32 @@ reescale-free doctor
 reescale-free probe episode01.mkv
 reescale-free probe episode01.mkv --json
 
-# Upscale a single file to 1080p with Lanczos
+# Upscale a single file to 1080p with the Lanczos reference
 reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine lanczos
 
-# Preview the exact FFmpeg command without encoding
+# Upscale frame-by-frame with Real-ESRGAN
+reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine realesrgan --model realesr-animevideov3 --scale 2 --gpu 0
+
+# Preview the commands without running them
 reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine lanczos --dry-run
 
 # Upscale a whole folder
 reescale-free batch ./episodes --out ./episodes_1080p --target 1080
 ```
 
-`doctor`, `probe`, and the Lanczos `upscale` command are implemented. Upscale
-supports `--target`, `--codec`, `--crf`, `--dry-run`, and `--force` (required
-to replace an existing output), plus `--deinterlace auto|off|force` and
-`--denoise`. Real-ESRGAN options and batch processing are planned.
+`doctor`, `probe`, and both `upscale` engines are implemented. Lanczos remains
+the default and serves as the no-AI reference. Real-ESRGAN runs through
+`realesrgan-ncnn-vulkan`; provide its location with `--realesrgan-path` or the
+`REESCALE_REALESRGAN` environment variable. Its options include `--model`,
+`--scale 2|3|4`, `--gpu`, `--tile-size`, and `--frame-format png|jpg`.
+Supported model names are `realesr-animevideov3`, `realesrgan-x4plus`,
+`realesrgan-x4plus-anime`, and `realesrnet-x4plus`. The AI path extracts frames
+to a temporary directory, upscales and fits them with Lanczos, then encodes
+them with audio, subtitles, and metadata from the source; temporary frames are
+removed on success or failure. `--dry-run` prints all three commands without
+executing them. `--force` is required to replace an existing output.
+`--deinterlace auto|off|force` and `--denoise` apply to either engine.
+Batch processing is planned for Phase 7.
 
 ## Project layout
 
@@ -153,8 +166,8 @@ finished only when its tests pass.
 
 - GPU is the bottleneck. A 24-minute episode can take from a few minutes to a
   couple of hours depending on GPU and model.
-- Frames are streamed through pipes where possible to avoid storing tens of GB
-  of PNG files; a temp-frame mode is available for resume support.
+- Phase 5 uses temporary frame files and cleans them when each job finishes;
+  chunking and resume support are planned for Phase 6.
 - Free Google Colab GPUs are fine for testing but not for long production runs.
 
 ## Limitations

@@ -45,7 +45,7 @@ Immutable dataclasses and pure functions.
   anamorphic sample aspect ratios.
 - `filters.py` (Phase 4): select deinterlacing, inverse-telecine and denoise
   filters from scan type and job settings.
-- Later phases add the `Plan` model and chunking (Phase 5/6).
+- Phase 6 adds the `Plan` model, chunking, and resume support.
 
 Everything here is unit-testable without FFmpeg, a GPU or a filesystem.
 
@@ -56,10 +56,10 @@ Protocols describing what the application needs from the outside:
 - `CommandRunner`: the only way external processes are started.
 - `ToolLocator`: finds executables (`ffmpeg`, `ffprobe`, `realesrgan-ncnn-vulkan`).
 - `MediaInfoReader` and `ScanTypeDetector`: test seams used by the probe use case.
-- `EncodeCommandBuilder`: creates the encode command for the application use case.
-- `UpscaleEngine`: a way of upscaling a directory of frames. There are two
-  planned implementations (Lanczos and Real-ESRGAN), which is the reason it is
-  a Protocol and not a plain module.
+- `EncodeCommandBuilder`: creates commands for frame extraction and final
+  encoding, as well as the direct Lanczos encode.
+- `UpscaleEngine`: upscales a directory of frames; Real-ESRGAN implements this
+  port. Lanczos remains a direct FFmpeg encode path.
 - `StateStore`: persists job progress for resume.
 
 Protocols are used only where there are two implementations or a test seam.
@@ -68,9 +68,9 @@ Everything else is plain modules and functions.
 ### `adapters/`
 
 The real implementations: subprocess runner, PATH lookup, ffprobe JSON parser,
-FFmpeg `idet` scan detector, Lanczos encode command builder, Real-ESRGAN
-wrapper, JSON state file. Adapters may be tested against the real tools
-(`integration` and `slow` markers).
+FFmpeg `idet` scan detector and command builder, and the Real-ESRGAN wrapper.
+Adapters may be tested against the real tools (`integration` and `slow`
+markers).
 
 ### `app/`
 
@@ -78,11 +78,12 @@ Use cases orchestrating domain logic through ports.
 
 - `doctor` (Phase 1): checks the environment.
 - `probe` (Phase 2): combines metadata and scan-type ports into `MediaInfo`.
-- `upscale` (Phase 3/4): probes a source, selects pre-processing filters, builds
-  a Lanczos command, and executes it.
+- `upscale` (Phase 3/4/5): probes a source, selects pre-processing filters,
+  then either runs the direct Lanczos encode or extracts, upscales, fits, and
+  re-encodes Real-ESRGAN frames. Temporary files are cleaned up on failure.
 - `planner` (later phases): turns `MediaInfo` + `JobSettings` into an
   immutable `Plan`, a list of steps with their exact commands, as data.
-- `executor` (Phase 5/6): runs a `Plan`, handling chunks, resume and progress.
+- `executor` (Phase 6): runs a `Plan`, handling chunks, resume and progress.
 - `batch` (Phase 7): runs many files through the executor.
 
 ### `config/` and `cli.py`
@@ -96,9 +97,8 @@ case, print the result, return an exit code.
 1. **Plan, then execute.** The planner returns data; the executor runs it.
    `--dry-run` is just "print the plan", and most logic is tested without
    running any command.
-2. **Interchangeable upscale engines.** Lanczos (no AI, always available) and
-   Real-ESRGAN implement the same `UpscaleEngine` port. A new model or engine
-   does not change the pipeline.
+2. **Selectable upscale engines.** Lanczos is the no-AI FFmpeg reference;
+   Real-ESRGAN is a frame engine behind the `UpscaleEngine` port.
 3. **One place starts processes.** All external commands go through
    `CommandRunner` as argument lists, never shell strings. Tests use a fake
    runner that records commands.
