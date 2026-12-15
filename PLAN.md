@@ -210,11 +210,12 @@ reference and the fallback path.
 **Goal:** make results comparable and the project releasable.
 
 **Deliverables**
-- `reescale-free compare A B` (side-by-side or split-screen sample frame export,
-  optional SSIM/VMAF if FFmpeg has libvmaf)
-- Preview mode: upscale only N seconds from a chosen timestamp
-- Docs: usage guide, troubleshooting, sample commands
-- CI (lint, type check, unit + integration), release to PyPI, tagged v0.1.0
+- `reescale-free compare A B -o OUT` (side-by-side sample export with optional
+  PSNR/SSIM metrics)
+- `upscale --preview-start N --preview-seconds N` (Lanczos preview from a timestamp)
+- Usage guide, troubleshooting, sample commands, and architecture docs
+- CI (lint, type check, unit + integration, package build), release workflow
+  to PyPI, tagged `v0.1.0`
 - Optional: Windows/Linux binaries bundle instructions
 
 **Acceptance tests**

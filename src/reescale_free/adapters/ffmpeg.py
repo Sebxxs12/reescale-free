@@ -33,42 +33,57 @@ class FFmpegCommandBuilder:
         settings: JobSettings,
         *,
         force: bool = False,
+        preview_start: float = 0,
+        preview_seconds: float | None = None,
     ) -> tuple[str, ...]:
         width, height = self._encode_dimensions(media_info, settings)
         filters = self._preprocessing_filters(media_info, settings)
         filters = (*filters, f"scale={width}:{height}:flags=lanczos", "setsar=1")
 
-        return (
+        if preview_start < 0:
+            raise FFmpegCommandError("preview start must be zero or greater")
+        if preview_seconds is not None and preview_seconds <= 0:
+            raise FFmpegCommandError("preview duration must be greater than zero")
+
+        command = [
             self._executable,
             "-hide_banner",
             "-nostdin",
             "-y" if force else "-n",
-            "-i",
-            str(input_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a?",
-            "-map",
-            "0:s?",
-            "-map_metadata",
-            "0",
-            "-map_chapters",
-            "0",
-            "-vf",
-            ",".join(filters),
-            "-c:v",
-            settings.codec,
-            "-pix_fmt",
-            "yuv420p10le",
-            "-crf",
-            str(settings.crf),
-            "-c:a",
-            "copy",
-            "-c:s",
-            "copy",
-            str(output_path),
+        ]
+        if preview_start > 0:
+            command.extend(("-ss", f"{preview_start:g}"))
+        command.extend(("-i", str(input_path)))
+        if preview_seconds is not None:
+            command.extend(("-t", f"{preview_seconds:g}"))
+        command.extend(
+            (
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a?",
+                "-map",
+                "0:s?",
+                "-map_metadata",
+                "0",
+                "-map_chapters",
+                "0",
+                "-vf",
+                ",".join(filters),
+                "-c:v",
+                settings.codec,
+                "-pix_fmt",
+                "yuv420p10le",
+                "-crf",
+                str(settings.crf),
+                "-c:a",
+                "copy",
+                "-c:s",
+                "copy",
+                str(output_path),
+            )
         )
+        return tuple(command)
 
     def build_extract_frames(
         self,

@@ -32,6 +32,12 @@ from .app.batch import (
 )
 from .app.doctor import format_report, run_doctor
 from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
+from .app.quality import (
+    QualityError,
+    build_compare_command,
+    build_metric_command,
+    run_quality_command,
+)
 from .app.upscale import UpscaleError, upscale_lanczos, upscale_realesrgan
 from .config.profiles import ConfigError, resolve_settings
 from .domain.models import JobSettings
@@ -48,7 +54,7 @@ SUBCOMMANDS: dict[str, tuple[str, int]] = {
     "batch": ("Upscale every file in a folder", 7),
     "compare": ("Compare two videos", 8),
 }
-IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch"})
+IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch", "compare"})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -140,6 +146,18 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--crf", type=int, default=20, help="constant quality value")
             command.add_argument("--dry-run", action="store_true", help="print the command only")
             command.add_argument("--force", action="store_true", help="replace an existing output")
+            command.add_argument(
+                "--preview-start",
+                type=float,
+                default=0,
+                help="start preview at this timestamp in seconds",
+            )
+            command.add_argument(
+                "--preview-seconds",
+                type=float,
+                default=None,
+                help="limit Lanczos preview to this many seconds",
+            )
         elif name == "batch":
             command.add_argument("directory", type=Path, help="input directory")
             command.add_argument("-o", "--out", required=True, type=Path, help="output directory")
@@ -190,6 +208,18 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument("--resume", action="store_true")
             command.add_argument("--force", action="store_true", help="replace existing outputs")
+        elif name == "compare":
+            command.add_argument("first", type=Path, help="first video")
+            command.add_argument("second", type=Path, help="second video")
+            command.add_argument(
+                "-o", "--output", required=True, type=Path, help="comparison video"
+            )
+            command.add_argument("--timestamp", type=float, default=0, help="sample timestamp")
+            command.add_argument("--duration", type=float, default=5, help="sample duration")
+            command.add_argument(
+                "--metric", choices=("psnr", "ssim"), help="print one quality metric"
+            )
+            command.add_argument("--force", action="store_true", help="replace existing output")
     return parser
 
 
@@ -270,9 +300,13 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                     runner=runner,
                     force=args.force,
                     dry_run=args.dry_run,
+                    preview_start=args.preview_start,
+                    preview_seconds=args.preview_seconds,
                 ),
             )
         else:
+            if args.preview_start != 0 or args.preview_seconds is not None:
+                raise UpscaleError("preview mode is currently supported only with --engine lanczos")
             realesrgan = (
                 args.realesrgan_path
                 or os.environ.get(REALESRGAN_ENV)
@@ -444,6 +478,46 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _cmd_compare(args: argparse.Namespace) -> int:
+    try:
+        runner = SubprocessRunner()
+        ffmpeg = PathToolLocator().which("ffmpeg")
+        if ffmpeg is None:
+            raise QualityError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
+        compare_command = build_compare_command(
+            ffmpeg,
+            args.first,
+            args.second,
+            args.output,
+            timestamp=args.timestamp,
+            duration=args.duration,
+            force=args.force,
+        )
+        run_quality_command(
+            runner,
+            compare_command,
+            failure="comparison encode failed",
+        )
+        if args.metric is not None:
+            metric_command = build_metric_command(
+                ffmpeg,
+                args.first,
+                args.second,
+                args.metric,
+            )
+            output = run_quality_command(
+                runner,
+                metric_command,
+                failure=f"{args.metric.upper()} calculation failed",
+            )
+            print(output or f"{args.metric.upper()} metric completed")
+    except (OSError, QualityError) as exc:
+        print(f"compare: {exc}", file=sys.stderr)
+        return 1
+    print(f"Created {args.output}")
+    return 0
+
+
 def format_command(command: Sequence[str]) -> str:
     """Render a command for display without using it for process execution."""
     if os.name == "nt":
@@ -467,6 +541,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_upscale(args)
     if args.command == "batch":
         return _cmd_batch(args)
+    if args.command == "compare":
+        return _cmd_compare(args)
 
     phase = SUBCOMMANDS[args.command][1]
     print(

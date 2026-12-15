@@ -109,6 +109,12 @@ reescale-free batch ./episodes --out ./episodes_1080p --target 1080
 # Use a named profile or a TOML config
 reescale-free batch ./episodes --out ./episodes_1080p --profile dvd-anime
 reescale-free batch ./episodes --out ./episodes_1080p --config reescale_free.toml --profile quality
+
+# Create a side-by-side comparison and optional PSNR/SSIM metric
+reescale-free compare episode01_lanczos.mkv episode01_ai.mkv -o comparison.mkv --timestamp 30 --duration 5 --metric ssim
+
+# Upscale only a 5-second preview with Lanczos
+reescale-free upscale episode01.mkv -o preview.mkv --engine lanczos --preview-start 30 --preview-seconds 5
 ```
 
 `doctor`, `probe`, and both `upscale` engines are implemented. Lanczos remains
@@ -217,6 +223,21 @@ finished only when its tests pass.
   look cleaner, but very aggressive settings can look over-smoothed.
 - Temporal consistency is limited since the chosen model works frame by frame.
 - Quality depends heavily on the source (heavy compression artifacts reduce it).
+
+## Troubleshooting
+
+- **`ffmpeg` or `ffprobe` was not found:** install FFmpeg and restart the terminal
+  so `PATH` includes both executables. Check with `ffmpeg -version` and
+  `ffprobe -version`.
+- **Real-ESRGAN was not found:** pass `--realesrgan-path /full/path/to/realesrgan-ncnn-vulkan`
+  or set `REESCALE_REALESRGAN`.
+- **Vulkan initialization fails:** verify the GPU driver and Vulkan runtime,
+  try another `--gpu` id, or use `--engine lanczos`.
+- **An output already exists:** add `--force` to replace it.
+- **Resume refuses a job:** do not change input, output, engine, model, scale,
+  codec, CRF, filters, tile, GPU, frame format, or chunk size after starting.
+- **A batch reports failures:** inspect `batch.log` beside the batch output
+  directory; the run continues and exits non-zero when any file fails.
 
 ## Licenses and legal
 

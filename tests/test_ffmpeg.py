@@ -120,6 +120,21 @@ def test_builder_rejects_odd_target_height() -> None:
         )
 
 
+def test_preview_command_limits_start_and_duration() -> None:
+    command = FFmpegCommandBuilder("ffmpeg").build(
+        Path("input.mkv"),
+        Path("preview.mkv"),
+        _media_info(),
+        JobSettings(target_height=720, engine="lanczos"),
+        preview_start=12.5,
+        preview_seconds=5,
+    )
+
+    assert command[command.index("-ss") + 1] == "12.5"
+    assert command[command.index("-t") + 1] == "5"
+    assert command[-1] == "preview.mkv"
+
+
 def test_extract_command_preserves_frame_rate_and_preprocesses_interlaced_video() -> None:
     command = FFmpegCommandBuilder("ffmpeg").build_extract_frames(
         Path("source.mkv"),

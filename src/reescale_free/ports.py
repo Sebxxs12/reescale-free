@@ -52,6 +52,8 @@ class EncodeCommandBuilder(Protocol):
         settings: JobSettings,
         *,
         force: bool,
+        preview_start: float = 0,
+        preview_seconds: float | None = None,
     ) -> tuple[str, ...]: ...
 
     def build_extract_frames(
