@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from reescale_free import __version__
-from reescale_free.cli import SUBCOMMANDS, main
+from reescale_free.cli import IMPLEMENTED, SUBCOMMANDS, main
 
 pytestmark = pytest.mark.unit
 
@@ -38,7 +38,7 @@ def test_unknown_subcommand_exits_nonzero(capsys):
     assert exc.value.code != 0
 
 
-@pytest.mark.parametrize("name", list(SUBCOMMANDS))
+@pytest.mark.parametrize("name", [n for n in SUBCOMMANDS if n not in IMPLEMENTED])
 def test_unimplemented_subcommands_report_phase(name, capsys):
     assert main([name]) == 2
     err = capsys.readouterr().err
