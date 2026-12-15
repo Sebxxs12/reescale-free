@@ -1,0 +1,115 @@
+# Architecture
+
+`reescale_free` is organized in small layers with one dependency rule:
+**code may only depend on layers below it**. The rule is enforced by
+`tests/test_architecture.py`, so it cannot erode silently.
+
+```
+ cli.py  (composition root: wires adapters into use cases, parses arguments)
+    │
+    ├── config/     settings files and named profiles
+    │
+    ├── app/        use cases: doctor, planner, executor, batch
+    │      │
+    │      ▼
+    ├── ports.py    interfaces (Protocols) the app depends on
+    │      ▲
+    ├── adapters/   implementations that touch the outside world
+    │      │
+    │      ▼
+    └── domain/     pure models and logic (no I/O)
+```
+
+| Layer      | May import                  | Must not import                     |
+|------------|-----------------------------|-------------------------------------|
+| `domain`   | `domain`                    | everything else, `subprocess`, `shutil`, `socket` |
+| `ports`    | `domain`                    | everything else, `subprocess`, `shutil`, `socket` |
+| `adapters` | `domain`, `ports`           | `app`, `config`, `cli`              |
+| `app`      | `domain`, `ports`           | `adapters`, `config`, `cli`, `subprocess`, `shutil`, `socket` |
+| `config`   | `domain`                    | everything else                     |
+| `cli`      | anything                    | n/a                                 |
+
+The `app` layer never imports an adapter. `cli.py` is the only place that
+creates real adapters (for example `SubprocessRunner`) and hands them to the
+use cases. Tests hand fakes to the same use cases.
+
+## Layers
+
+### `domain/`
+
+Immutable dataclasses and pure functions.
+
+- `models.py`: `MediaInfo`, `StreamInfo`, `JobSettings`, `ScanType`,
+  `CommandResult`.
+- Later phases add: aspect-ratio math (Phase 3), filter-chain selection
+  (Phase 4), the `Plan` model and chunking (Phase 5/6).
+
+Everything here is unit-testable without FFmpeg, a GPU or a filesystem.
+
+### `ports.py`
+
+Protocols describing what the application needs from the outside:
+
+- `CommandRunner`: the only way external processes are started.
+- `ToolLocator`: finds executables (`ffmpeg`, `ffprobe`, `realesrgan-ncnn-vulkan`).
+- `UpscaleEngine`: a way of upscaling a directory of frames. There are two
+  planned implementations (Lanczos and Real-ESRGAN), which is the reason it is
+  a Protocol and not a plain module.
+- `StateStore`: persists job progress for resume.
+
+Protocols are used only where there are two implementations or a test seam.
+Everything else is plain modules and functions.
+
+### `adapters/`
+
+The real implementations: subprocess runner, PATH lookup, ffprobe/ffmpeg command
+builders, Real-ESRGAN wrapper, JSON state file. Adapters may be tested against
+the real tools (`integration` and `slow` markers).
+
+### `app/`
+
+Use cases orchestrating domain logic through ports.
+
+- `doctor` (Phase 1): checks the environment.
+- `planner` (Phase 3 onward): turns `MediaInfo` + `JobSettings` into an
+  immutable `Plan`, a list of steps with their exact commands, as data.
+- `executor` (Phase 5/6): runs a `Plan`, handling chunks, resume and progress.
+- `batch` (Phase 7): runs many files through the executor.
+
+### `config/` and `cli.py`
+
+`config/` loads `reescale_free.toml` and profiles into `JobSettings`
+(Phase 7). `cli.py` stays thin: parse arguments, build adapters, call a use
+case, print the result, return an exit code.
+
+## Key design decisions
+
+1. **Plan, then execute.** The planner returns data; the executor runs it.
+   `--dry-run` is just "print the plan", and most logic is tested without
+   running any command.
+2. **Interchangeable upscale engines.** Lanczos (no AI, always available) and
+   Real-ESRGAN implement the same `UpscaleEngine` port. A new model or engine
+   does not change the pipeline.
+3. **One place starts processes.** All external commands go through
+   `CommandRunner` as argument lists, never shell strings. Tests use a fake
+   runner that records commands.
+4. **Pure domain.** Aspect ratio, filter selection and decisions are plain
+   functions with no I/O, so tests are fast and deterministic.
+5. **Resumable by design.** The `Plan` models chunks and a settings hash from the
+   start, so Phase 6 adds resume without redesign.
+
+## Testing strategy
+
+| Marker        | Needs                    | Runs in CI | Typical target |
+|---------------|--------------------------|------------|----------------|
+| `unit`        | nothing                  | yes (Linux, Windows) | domain, app with fakes, architecture rules |
+| `integration` | FFmpeg                   | yes (Linux)          | adapters against real FFmpeg, synthetic clips |
+| `slow`        | GPU + Real-ESRGAN binary | no (local only)      | the AI engine end to end |
+
+## Adding a feature
+
+1. Model the data in `domain/` and write unit tests.
+2. If it needs the outside world, add or extend a port in `ports.py`.
+3. Implement the port in `adapters/` with integration tests.
+4. Write the use case in `app/` against the port; test it with fakes.
+5. Wire it in `cli.py`.

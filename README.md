@@ -100,17 +100,21 @@ Planned options: `--target`, `--model`, `--scale`, `--crf`, `--codec`,
 
 ```
 reescale-free/
-├── src/reescale_free/     # package source
-│   ├── cli.py             # command line interface
-│   ├── probe.py           # ffprobe wrapper (planned)
-│   ├── preprocess.py      # deinterlace / IVTC / denoise (planned)
-│   ├── upscale.py         # Real-ESRGAN runner (planned)
-│   ├── encode.py          # FFmpeg encode + mux (planned)
-│   └── pipeline.py        # orchestration, resume, batch (planned)
-├── tests/                 # pytest suite
+├── src/reescale_free/
+│   ├── cli.py             # thin CLI and composition root (wires adapters into use cases)
+│   ├── domain/            # pure models and logic, no I/O
+│   ├── ports.py           # interfaces (Protocols) the app depends on
+│   ├── adapters/          # ffmpeg/ffprobe, Real-ESRGAN, subprocess, state file
+│   ├── app/               # use cases: doctor, planner, executor, batch
+│   └── config/            # settings files and profiles
+├── tests/                 # pytest suite (includes architecture rules)
+├── docs/ARCHITECTURE.md   # layers, dependency rules, design decisions
 ├── PLAN.md                # phased development plan
 └── README.md
 ```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the dependency rules between
+layers; they are enforced by the test suite.
 
 ## Development
 

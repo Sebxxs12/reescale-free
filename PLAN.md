@@ -27,22 +27,41 @@ Test markers: `unit` (pure Python, fast), `integration` (needs FFmpeg),
 
 ---
 
+## Phase 0.5: Architecture skeleton
+
+**Goal:** fix the project structure before features pile up. See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+**Deliverables**
+- Layer packages: `domain/`, `adapters/`, `app/`, `config/`, plus `ports.py`
+- Base immutable models (`MediaInfo`, `JobSettings`, `ScanType`, `CommandResult`)
+- Ports: `CommandRunner`, `ToolLocator`, `UpscaleEngine`, `StateStore`
+- `docs/ARCHITECTURE.md`, README layout updated
+
+**Acceptance tests**
+- Architecture test enforces the dependency rules between layers
+- The rule checker itself is tested against deliberately bad imports
+
+---
+
 ## Phase 1: Environment check (`doctor`)
 
 **Goal:** detect external dependencies and fail early with clear messages.
 
 **Deliverables**
-- `tools.py`: locate `ffmpeg`, `ffprobe`, `realesrgan-ncnn-vulkan`
-  (PATH or `--realesrgan-path` / env var `REESCALE_REALESRGAN`)
-- Parse versions; check required FFmpeg filters/encoders (`libx265`, `bwdif`,
-  `fieldmatch`, `decimate`, `lanczos`)
-- `reescale-free doctor` prints a pass/fail table
+- `adapters/runner.py` (`SubprocessRunner`) and `adapters/tools.py`
+  (PATH lookup, explicit path, env var `REESCALE_REALESRGAN`)
+- `domain/tooling.py`: FFmpeg version parser and the list of required and
+  optional encoders/filters (`libx265`, `bwdif`, `fieldmatch`, `decimate`, ...)
+- `app/doctor.py`: use case returning a report; `reescale-free doctor` prints
+  a pass/fail table (`--realesrgan-path` to point at the binary)
 
 **Acceptance tests**
-- unit: tool lookup with a fake PATH (found / missing / wrong version)
+- unit: tool lookup with a fake PATH (found / missing)
 - unit: version parser on sample outputs
+- unit: doctor with a fake runner (all ok, missing tool, missing encoder/filter)
 - integration: `doctor` reports ffmpeg correctly on a real install
-- Missing tool gives exit code 1 and an install hint
+- Missing required tool gives exit code 1 and an install hint
 
 ---
 
@@ -204,7 +223,8 @@ reference and the fallback path.
 - One branch per phase (`phase-N-name`), merged to `main` when its tests pass.
 - Test fixtures are generated with FFmpeg `lavfi` sources; no copyrighted media
   is stored in the repo.
-- Type hints everywhere; `ruff` + `mypy` from Phase 1 onward.
+- Type hints everywhere; `ruff` + `mypy --strict` run in CI on every PR.
+- Respect the layer dependency rules in `docs/ARCHITECTURE.md` (checked by tests).
 - Every external command is built as a list (never a shell string) and is
   unit-testable without running it.
 
