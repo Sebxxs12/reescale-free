@@ -1,0 +1,152 @@
+# reescale_free
+
+Free, open-source video upscaler focused on **anime**. It takes low-resolution
+sources (typically 480p DVD/web rips) and produces clean 1080p output using a
+fully scriptable pipeline built on **FFmpeg** and **Real-ESRGAN**
+(`realesr-animevideov3`), with zero licensing costs and no cloud dependency.
+
+> Status: early development. See [PLAN.md](PLAN.md) for the phased roadmap.
+
+## Goals
+
+- **Free**: only open-source tools, no paid services, no API keys.
+- **Good results for anime**: line-art-aware AI upscaling with proper
+  pre-processing (deinterlacing / inverse telecine, optional denoise).
+- **Cross-vendor GPU support**: uses `realesrgan-ncnn-vulkan`, which runs on
+  NVIDIA, AMD and Intel GPUs through Vulkan (no CUDA or PyTorch required).
+- **Safe and resumable**: long jobs can be interrupted and resumed without
+  starting over.
+- **Simple to use**: one command for one file, one command for a whole folder.
+
+## Non-goals
+
+- Training or fine-tuning models.
+- Distributing or hosting upscaled copyrighted content.
+- Real-time playback upscaling (use [Anime4K](https://github.com/bloc97/Anime4K)
+  with mpv for that).
+
+## How it works
+
+```
+ input (480p)
+     |
+     v
+ [1] Probe          ffprobe: resolution, fps, scan type, audio/subtitle tracks
+     |
+     v
+ [2] Pre-process    deinterlace (bwdif/yadif) or IVTC (fieldmatch + decimate),
+     |              optional light denoise
+     v
+ [3] Upscale        Real-ESRGAN (ncnn-vulkan), 2x or 4x model pass
+     |
+     v
+ [4] Fit            Lanczos resize to exact target (e.g. 1920x1080)
+     |
+     v
+ [5] Encode         x265/x264 10-bit, CRF 18-22; audio and subtitles copied
+     |
+     v
+ output (1080p)
+```
+
+Upscale factor from 480p to 1080p is 2.25x. The model is run at 2x (or 4x) and
+the result is fitted to the exact target size with Lanczos.
+
+## Why pre-processing matters
+
+Most 480p anime comes from DVDs and often has interlacing combing or telecine
+duplicate frames. AI upscalers amplify these defects instead of hiding them, so
+`reescale_free` detects and fixes them **before** upscaling. Encoding in 10-bit
+(`yuv420p10le`) avoids banding in the flat colors and gradients typical of anime.
+
+## Requirements
+
+- Python 3.10+
+- [FFmpeg](https://ffmpeg.org/) and `ffprobe` available in `PATH`
+- [`realesrgan-ncnn-vulkan`](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan)
+  binary (with the `realesr-animevideov3` model files)
+- A Vulkan-capable GPU (recommended). CPU-only works but is very slow.
+
+## Installation
+
+```bash
+git clone https://github.com/Sebxxs12/reescale-free.git
+cd reescale-free
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+```
+
+## Usage (planned CLI)
+
+```bash
+# Check that external tools are available
+reescale-free doctor
+
+# Inspect a file and show the planned pipeline (no processing)
+reescale-free probe episode01.mkv
+
+# Upscale a single file to 1080p
+reescale-free upscale episode01.mkv -o episode01_1080p.mkv
+
+# Upscale a whole folder
+reescale-free batch ./episodes --out ./episodes_1080p --target 1080
+```
+
+Planned options: `--target`, `--model`, `--scale`, `--crf`, `--codec`,
+`--deinterlace auto|off|force`, `--denoise`, `--resume`, `--dry-run`.
+
+## Project layout
+
+```
+reescale-free/
+├── src/reescale_free/     # package source
+│   ├── cli.py             # command line interface
+│   ├── probe.py           # ffprobe wrapper (planned)
+│   ├── preprocess.py      # deinterlace / IVTC / denoise (planned)
+│   ├── upscale.py         # Real-ESRGAN runner (planned)
+│   ├── encode.py          # FFmpeg encode + mux (planned)
+│   └── pipeline.py        # orchestration, resume, batch (planned)
+├── tests/                 # pytest suite
+├── PLAN.md                # phased development plan
+└── README.md
+```
+
+## Development
+
+```bash
+pytest                 # run the test suite
+pytest -m "not slow"   # skip tests that need FFmpeg / GPU
+```
+
+Each phase in [PLAN.md](PLAN.md) has explicit acceptance tests. A phase is
+finished only when its tests pass.
+
+## Performance notes
+
+- GPU is the bottleneck. A 24-minute episode can take from a few minutes to a
+  couple of hours depending on GPU and model.
+- Frames are streamed through pipes where possible to avoid storing tens of GB
+  of PNG files; a temp-frame mode is available for resume support.
+- Free Google Colab GPUs are fine for testing but not for long production runs.
+
+## Limitations
+
+- AI upscaling predicts detail; it does not recover real information. Results
+  look cleaner, but very aggressive settings can look over-smoothed.
+- Temporal consistency is limited since the chosen model works frame by frame.
+- Quality depends heavily on the source (heavy compression artifacts reduce it).
+
+## Licenses and legal
+
+- This project: MIT (see [LICENSE](LICENSE)).
+- Real-ESRGAN: BSD-3-Clause. FFmpeg: LGPL/GPL depending on build.
+- This project calls external binaries and does not copy code from AGPL
+  projects such as Video2X.
+- Use it on content you own or have permission to process. Distributing
+  upscaled copyrighted material may infringe copyright.
+
+## Contributing
+
+Issues and pull requests are welcome once Phase 1 is complete. Please include
+tests for any new behavior.

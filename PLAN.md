@@ -1,0 +1,219 @@
+# Development Plan: reescale_free
+
+Incremental plan. Every phase ends with a working, testable result and
+explicit acceptance tests. Do not start a phase until the previous one passes.
+
+Test markers: `unit` (pure Python, fast), `integration` (needs FFmpeg),
+`slow` (needs GPU / Real-ESRGAN binary). CI runs `unit` and `integration`;
+`slow` runs locally.
+
+---
+
+## Phase 0: Project foundation
+
+**Goal:** installable package, CLI skeleton, test tooling.
+
+**Deliverables**
+- `pyproject.toml` (src layout, `reescale-free` entry point, dev extras)
+- `src/reescale_free/` with `__init__.py` (version) and `cli.py`
+- `pytest` configured with markers
+- `.gitignore`, `LICENSE` (decide MIT)
+
+**Acceptance tests**
+- `pip install -e ".[dev]"` succeeds
+- `reescale-free --version` prints the version
+- `reescale-free --help` lists the planned subcommands
+- Unknown subcommand exits non-zero
+
+---
+
+## Phase 1: Environment check (`doctor`)
+
+**Goal:** detect external dependencies and fail early with clear messages.
+
+**Deliverables**
+- `tools.py`: locate `ffmpeg`, `ffprobe`, `realesrgan-ncnn-vulkan`
+  (PATH or `--realesrgan-path` / env var `REESCALE_REALESRGAN`)
+- Parse versions; check required FFmpeg filters/encoders (`libx265`, `bwdif`,
+  `fieldmatch`, `decimate`, `lanczos`)
+- `reescale-free doctor` prints a pass/fail table
+
+**Acceptance tests**
+- unit: tool lookup with a fake PATH (found / missing / wrong version)
+- unit: version parser on sample outputs
+- integration: `doctor` reports ffmpeg correctly on a real install
+- Missing tool gives exit code 1 and an install hint
+
+---
+
+## Phase 2: Probe
+
+**Goal:** understand the input before touching it.
+
+**Deliverables**
+- `probe.py`: run `ffprobe -print_format json`, return a typed `MediaInfo`
+  (width, height, fps, duration, codec, pix_fmt, audio/subtitle streams,
+  `field_order`, SAR/DAR)
+- Heuristic scan-type detection (progressive / interlaced / telecined) using
+  FFmpeg `idet` on a sampled segment
+- `reescale-free probe FILE [--json]`
+
+**Acceptance tests**
+- unit: JSON parsing from stored ffprobe fixtures (progressive, interlaced,
+  multi-audio, no audio, odd SAR)
+- integration: generate tiny synthetic clips with FFmpeg (`testsrc`) and verify
+  resolution/fps/duration are read correctly
+- integration: synthetic interlaced clip is flagged as interlaced
+
+---
+
+## Phase 3: Baseline pipeline (FFmpeg only, no AI)
+
+**Goal:** end-to-end encode with Lanczos scaling. Becomes the quality
+reference and the fallback path.
+
+**Deliverables**
+- `encode.py`: build the FFmpeg command (scale to target keeping aspect ratio,
+  10-bit x265/x264, CRF, copy audio and subtitles, preserve metadata)
+- Aspect ratio logic: target height 1080, width computed and made even,
+  handle anamorphic DVD (SAR != 1)
+- `reescale-free upscale FILE -o OUT --engine lanczos`
+- `--dry-run` prints the exact FFmpeg command
+
+**Acceptance tests**
+- unit: command builder for 4:3, 16:9, anamorphic 720x480, odd dimensions
+- integration: synthetic 480p clip -> 1080p output, verify with ffprobe
+  (resolution, pix_fmt, duration within 0.1 s, audio stream preserved)
+- integration: subtitles and multiple audio tracks survive muxing
+- Output never overwrites input; existing output requires `--force`
+
+---
+
+## Phase 4: Pre-processing
+
+**Goal:** remove interlacing and telecine so the AI does not amplify them.
+
+**Deliverables**
+- `preprocess.py`: build filter chains
+  - progressive: none
+  - interlaced: `bwdif` (default) or `yadif`
+  - telecined: `fieldmatch,decimate` (23.976 fps result)
+  - optional light denoise (`hqdn3d` preset, off by default)
+- `--deinterlace auto|off|force` using Phase 2 detection
+
+**Acceptance tests**
+- unit: filter chain selection for every scan type and flag combination
+- integration: synthetic interlaced clip -> output flagged progressive
+- integration: synthetic 3:2 pulldown clip -> output at 23.976 fps with no
+  duplicate-frame pattern
+- Regression: progressive input is bit-for-bit unaffected by the pre-process stage
+
+---
+
+## Phase 5: AI upscaling engine
+
+**Goal:** frame-by-frame Real-ESRGAN upscale.
+
+**Deliverables**
+- `upscale.py`: wrapper over `realesrgan-ncnn-vulkan`
+  (`-n realesr-animevideov3 -s 2|3|4`, `-f png|jpg`, GPU id, tile size)
+- Frame flow v1 (simple): extract frames to a temp dir -> upscale directory ->
+  encode from frames. Easy to debug and the base for resume.
+- Fit step: Lanczos to exact target after the model pass
+- `--engine realesrgan|lanczos`, `--model`, `--scale`, `--gpu`
+
+**Acceptance tests**
+- unit: command builder, scale/model validation
+- slow: 10-frame clip upscaled; output frame count equals input frame count
+- slow: PSNR/SSIM of AI output vs. Lanczos baseline computed and logged
+  (sanity check only; sharper edges expected, no strict threshold)
+- Failure handling: binary crash or missing model returns a clear error and
+  cleans up temp files
+
+---
+
+## Phase 6: Robustness, resume and streaming
+
+**Goal:** long episodes must survive interruption and not eat the disk.
+
+**Deliverables**
+- Chunked processing (for example 1000 frames per chunk) with a state file
+  (`.reescale_state.json`): completed chunks, settings hash
+- `--resume` continues from the last completed chunk; refuses if settings changed
+- Temp dir cleanup, disk-space pre-check, estimate of required space
+- Progress reporting (frames done, fps, ETA)
+- Graceful Ctrl+C
+
+**Acceptance tests**
+- unit: state file read/write, settings-hash mismatch detection
+- integration: kill the process mid-run, resume, final output identical to an
+  uninterrupted run (frame count and duration)
+- Disk-space check blocks a run when the free space is below the estimate
+
+---
+
+## Phase 7: Batch mode and configuration
+
+**Goal:** process whole seasons with one command.
+
+**Deliverables**
+- `reescale-free batch DIR --out DIR` with glob filters, skip-existing,
+  sequential queue, per-file log and summary
+- Config file (`reescale_free.toml`): defaults and named profiles
+  (`dvd-anime`, `web-anime`, `fast`, `quality`)
+- Per-file failure does not stop the queue; non-zero exit if any failed
+
+**Acceptance tests**
+- unit: config loading, profile override precedence (CLI > profile > defaults)
+- integration: folder with 3 synthetic clips, one corrupt -> 2 succeed,
+  1 reported failed, correct exit code
+- Re-running skips finished files
+
+---
+
+## Phase 8: Quality tooling and packaging
+
+**Goal:** make results comparable and the project releasable.
+
+**Deliverables**
+- `reescale-free compare A B` (side-by-side or split-screen sample frame export,
+  optional SSIM/VMAF if FFmpeg has libvmaf)
+- Preview mode: upscale only N seconds from a chosen timestamp
+- Docs: usage guide, troubleshooting, sample commands
+- CI (lint, type check, unit + integration), release to PyPI, tagged v0.1.0
+- Optional: Windows/Linux binaries bundle instructions
+
+**Acceptance tests**
+- integration: preview of 5 seconds produces a 5 s clip
+- CI green on Linux and Windows
+- Fresh-clone install and run follows README with no manual fixes
+
+---
+
+## Phase 9 (optional, later)
+
+- Temporal-consistency improvements (frame-neighbor models)
+- Frame interpolation (RIFE ncnn)
+- Simple GUI (web UI or desktop)
+- Pipe-based streaming without temp frames (trade-off: no cheap resume)
+
+---
+
+## Working agreements
+
+- One branch per phase (`phase-N-name`), merged to `main` when its tests pass.
+- Test fixtures are generated with FFmpeg `lavfi` sources; no copyrighted media
+  is stored in the repo.
+- Type hints everywhere; `ruff` + `mypy` from Phase 1 onward.
+- Every external command is built as a list (never a shell string) and is
+  unit-testable without running it.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| No GPU on the dev machine | Lanczos engine as fallback; `slow` tests are opt-in |
+| Wrong aspect ratio on DVD sources | Dedicated SAR/DAR tests in Phase 3 |
+| Disk usage from temp frames | Chunking and space checks in Phase 6 |
+| Model/binary version drift | Version checks in `doctor`, pin tested versions in docs |
+| License contamination | Only call external binaries; do not copy AGPL code |
