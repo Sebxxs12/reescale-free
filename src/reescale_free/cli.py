@@ -25,9 +25,15 @@ from .adapters.realesrgan import RealESRGANEngine, RealESRGANError
 from .adapters.runner import SubprocessRunner
 from .adapters.state_json import JSONStateStore, StateStoreError
 from .adapters.tools import PathToolLocator
+from .app.batch import (
+    BatchError,
+    batch_upscale,
+    format_batch_summary,
+)
 from .app.doctor import format_report, run_doctor
 from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
 from .app.upscale import UpscaleError, upscale_lanczos, upscale_realesrgan
+from .config.profiles import ConfigError, resolve_settings
 from .domain.models import JobSettings
 
 PROG = "reescale-free"
@@ -42,7 +48,7 @@ SUBCOMMANDS: dict[str, tuple[str, int]] = {
     "batch": ("Upscale every file in a folder", 7),
     "compare": ("Compare two videos", 8),
 }
-IMPLEMENTED = frozenset({"doctor", "probe", "upscale"})
+IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch"})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -134,6 +140,56 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--crf", type=int, default=20, help="constant quality value")
             command.add_argument("--dry-run", action="store_true", help="print the command only")
             command.add_argument("--force", action="store_true", help="replace an existing output")
+        elif name == "batch":
+            command.add_argument("directory", type=Path, help="input directory")
+            command.add_argument("-o", "--out", required=True, type=Path, help="output directory")
+            command.add_argument(
+                "--pattern",
+                action="append",
+                help="glob pattern for input files; repeat as needed",
+            )
+            command.add_argument(
+                "--profile",
+                choices=("dvd-anime", "web-anime", "fast", "quality"),
+                help="named settings profile",
+            )
+            command.add_argument("--config", type=Path, help="TOML configuration file")
+            command.add_argument(
+                "--engine",
+                choices=("realesrgan", "lanczos"),
+                default=None,
+                help="upscaling engine",
+            )
+            command.add_argument("--target", type=int, default=None, help="output height")
+            command.add_argument("--model", default=None, help="Real-ESRGAN model")
+            command.add_argument("--scale", type=int, choices=(2, 3, 4), default=None)
+            command.add_argument("--gpu", type=int, default=None, help="GPU id")
+            command.add_argument("--tile-size", type=int, default=None)
+            command.add_argument(
+                "--frame-format",
+                choices=("png", "jpg"),
+                default=None,
+            )
+            command.add_argument("--chunk-size", type=int, default=None)
+            command.add_argument(
+                "--deinterlace",
+                choices=("auto", "off", "force"),
+                default=None,
+            )
+            command.add_argument("--denoise", action="store_true", default=None)
+            command.add_argument(
+                "--codec",
+                choices=("libx265", "libx264"),
+                default=None,
+            )
+            command.add_argument("--crf", type=int, default=None)
+            command.add_argument(
+                "--realesrgan-path",
+                metavar="PATH",
+                help=f"path to {REALESRGAN_BINARY} (or set {REALESRGAN_ENV})",
+            )
+            command.add_argument("--resume", action="store_true")
+            command.add_argument("--force", action="store_true", help="replace existing outputs")
     return parser
 
 
@@ -284,6 +340,110 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_batch(args: argparse.Namespace) -> int:
+    try:
+        settings = resolve_settings(
+            {
+                "target_height": args.target,
+                "engine": args.engine,
+                "model": args.model,
+                "scale": args.scale,
+                "gpu_id": args.gpu,
+                "tile_size": args.tile_size,
+                "frame_format": args.frame_format,
+                "chunk_size": args.chunk_size,
+                "deinterlace": args.deinterlace,
+                "denoise": args.denoise,
+                "codec": args.codec,
+                "crf": args.crf,
+            },
+            config_path=args.config,
+            profile=args.profile,
+        )
+        runner = SubprocessRunner()
+        locator = PathToolLocator()
+        ffprobe = locator.which("ffprobe")
+        ffmpeg = locator.which("ffmpeg")
+        if ffprobe is None:
+            raise BatchError("ffprobe was not found on PATH; run `reescale-free doctor` for help.")
+        if ffmpeg is None:
+            raise BatchError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
+
+        realesrgan: str | None = None
+        if settings.engine == "realesrgan":
+            realesrgan = (
+                args.realesrgan_path
+                or os.environ.get(REALESRGAN_ENV)
+                or locator.which(REALESRGAN_BINARY)
+            )
+            if realesrgan is None:
+                raise BatchError(
+                    f"{REALESRGAN_BINARY} was not found on PATH; "
+                    f"use --realesrgan-path or set {REALESRGAN_ENV}."
+                )
+
+        reader = FFprobeAdapter(runner, ffprobe)
+        detector = FFmpegIdetAdapter(runner, ffmpeg)
+        builder = FFmpegCommandBuilder(ffmpeg)
+
+        def processor(source: Path, output: Path) -> None:
+            if settings.engine == "lanczos":
+                upscale_lanczos(
+                    source,
+                    output,
+                    settings,
+                    reader=reader,
+                    scan_detector=detector,
+                    command_builder=builder,
+                    runner=runner,
+                    force=args.force,
+                )
+            else:
+                assert realesrgan is not None
+                upscale_realesrgan(
+                    source,
+                    output,
+                    settings,
+                    reader=reader,
+                    scan_detector=detector,
+                    command_builder=builder,
+                    engine=RealESRGANEngine(runner, realesrgan),
+                    runner=runner,
+                    force=args.force,
+                    resume=args.resume,
+                    state_store=JSONStateStore(output.parent / ".reescale_state.json"),
+                    disk_checker=DiskSpaceCheckerAdapter(),
+                )
+
+        succeeded, failed, skipped = batch_upscale(
+            args.directory,
+            args.out,
+            patterns=args.pattern,
+            force=args.force,
+            processor=processor,
+        )
+    except (
+        OSError,
+        BatchError,
+        ConfigError,
+        UpscaleError,
+        RealESRGANError,
+        ProbeError,
+        FFprobeError,
+        ScanDetectionError,
+        FFmpegCommandError,
+        StateStoreError,
+    ) as exc:
+        print(f"batch: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("batch: interrupted", file=sys.stderr)
+        return 130
+
+    print(format_batch_summary(succeeded, failed, skipped))
+    return 1 if failed else 0
+
+
 def format_command(command: Sequence[str]) -> str:
     """Render a command for display without using it for process execution."""
     if os.name == "nt":
@@ -305,6 +465,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_probe(args)
     if args.command == "upscale":
         return _cmd_upscale(args)
+    if args.command == "batch":
+        return _cmd_batch(args)
 
     phase = SUBCOMMANDS[args.command][1]
     print(

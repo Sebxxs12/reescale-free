@@ -84,6 +84,9 @@ Use cases orchestrating domain logic through ports.
 - Phase 6: the Real-ESRGAN path processes resumable chunks, persists
   `.reescale_state.json`, skips completed chunks, checks estimated disk usage,
   and reports frame progress.
+- `batch` (Phase 7): discovers media, processes it sequentially through the
+  upscale use cases, isolates per-file failures, skips existing outputs, and
+  writes a per-run `batch.log`.
 - `planner` (later phases): turns `MediaInfo` + `JobSettings` into an
   immutable `Plan`, a list of steps with their exact commands, as data.
 - `executor` (Phase 6): runs a `Plan`, handling chunks, resume and progress.
