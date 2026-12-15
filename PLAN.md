@@ -169,10 +169,11 @@ reference and the fallback path.
 **Goal:** long episodes must survive interruption and not eat the disk.
 
 **Deliverables**
-- Chunked processing (for example 1000 frames per chunk) with a state file
+- Chunked processing (1000 frames by default) with a state file
   (`.reescale_state.json`): completed chunks, settings hash
 - `--resume` continues from the last completed chunk; refuses if settings changed
-- Temp dir cleanup, disk-space pre-check, estimate of required space
+- Persistent temp frame storage for resume, cleanup after success, disk-space
+  pre-check, estimate of required space
 - Progress reporting (frames done, fps, ETA)
 - Graceful Ctrl+C
 

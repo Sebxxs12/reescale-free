@@ -1,5 +1,6 @@
 """Unit tests for the Real-ESRGAN frame pipeline."""
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -52,7 +53,13 @@ class _FrameRunner:
             self.temporary_directories.append(pattern.parent)
             if self.fail_extraction:
                 return CommandResult(command, 1, "", "extract failed")
-            for frame_number in range(2):
+            frame_count = 24
+            if "-vf" in command:
+                vf = command[command.index("-vf") + 1]
+                match = re.search(r"trim=start_frame=(\d+):end_frame=(\d+)", vf)
+                if match:
+                    frame_count = int(match.group(2)) - int(match.group(1))
+            for frame_number in range(frame_count):
                 (pattern.parent / f"frame_{frame_number:08d}.png").write_bytes(b"input")
         return CommandResult(command, 0)
 
@@ -60,17 +67,17 @@ class _FrameRunner:
 class _CopyEngine:
     name = "fake"
 
-    def __init__(self, *, output_frames: int = 2, output_offset: int = 0) -> None:
+    def __init__(self, *, output_frames: int = 24, output_offset: int = 0) -> None:
         self.output_frames = output_frames
         self.output_offset = output_offset
         self.directories: tuple[Path, Path] | None = None
 
     def build_command(self, src: Path, dst: Path, settings: JobSettings) -> tuple[str, ...]:
         self.directories = (src, dst)
-        self.directories = (src, dst)
         return ("fake-upscale", str(src), str(dst))
 
     def upscale_frames(self, src: Path, dst: Path, settings: JobSettings) -> None:
+        self.directories = (src, dst)
         source_frames = sorted(src.glob("frame_*.png"))
         for index, path in enumerate(source_frames[: self.output_frames]):
             frame_number = index + self.output_offset
@@ -79,7 +86,42 @@ class _CopyEngine:
 
 class _FailedEngine(_CopyEngine):
     def upscale_frames(self, src: Path, dst: Path, settings: JobSettings) -> None:
+        self.directories = (src, dst)
         raise RealESRGANError("binary failed")
+
+
+class _InterruptedEngine(_CopyEngine):
+    def upscale_frames(self, src: Path, dst: Path, settings: JobSettings) -> None:
+        self.directories = (src, dst)
+        if src.parent.name == "chunk_00001":
+            raise RealESRGANError("simulated interruption")
+        super().upscale_frames(src, dst, settings)
+
+
+class _StateStore:
+    def __init__(self, state: dict[str, object] | None = None) -> None:
+        self.state = state
+        self.saved: list[dict[str, object]] = []
+        self.clear_calls = 0
+
+    def load(self) -> dict[str, object] | None:
+        return self.state
+
+    def save(self, state: dict[str, object]) -> None:
+        self.saved.append(state)
+        self.state = state
+
+    def clear(self) -> None:
+        self.clear_calls += 1
+        self.state = None
+
+
+class _DiskChecker:
+    def __init__(self, free_bytes: int) -> None:
+        self.free_bytes_value = free_bytes
+
+    def free_bytes(self, directory: Path) -> int:
+        return self.free_bytes_value
 
 
 def _call(
@@ -87,16 +129,26 @@ def _call(
     output: Path,
     runner: _FrameRunner,
     engine: _CopyEngine,
+    *,
+    resume: bool = False,
+    state_store: object | None = None,
+    disk_checker: object | None = None,
+    chunk_size: int = 1000,
+    progress: object | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     return upscale_realesrgan(
         source,
         output,
-        JobSettings(engine="realesrgan"),
+        JobSettings(engine="realesrgan", chunk_size=chunk_size),
         reader=_Reader(),
         scan_detector=_ScanDetector(),
         command_builder=FFmpegCommandBuilder("ffmpeg"),
         engine=engine,
         runner=runner,
+        resume=resume,
+        state_store=state_store,  # type: ignore[arg-type]
+        disk_checker=disk_checker,  # type: ignore[arg-type]
+        progress=progress,  # type: ignore[arg-type]
     )
 
 
@@ -108,16 +160,16 @@ def test_frame_pipeline_runs_all_stages_and_cleans_temporary_files(tmp_path: Pat
 
     commands = _call(source, tmp_path / "output.mkv", runner, engine)
 
-    assert len(commands) == 3
+    assert len(commands) == 1
     assert len(runner.calls) == 2
-    assert runner.calls[0] == commands[0]
-    assert runner.calls[1] == commands[2]
+    assert runner.calls[0][0:1] == ("ffmpeg",)
+    assert runner.calls[1] == commands[0]
     assert engine.directories is not None
     assert not engine.directories[0].exists()
     assert not engine.directories[1].exists()
 
 
-def test_failed_extraction_reports_error_and_cleans_temporary_files(tmp_path: Path) -> None:
+def test_failed_extraction_reports_error_and_keeps_resume_workspace(tmp_path: Path) -> None:
     source = tmp_path / "source.mkv"
     source.touch()
     runner = _FrameRunner(fail_extraction=True)
@@ -126,10 +178,10 @@ def test_failed_extraction_reports_error_and_cleans_temporary_files(tmp_path: Pa
         _call(source, tmp_path / "output.mkv", runner, _CopyEngine())
 
     assert runner.temporary_directories
-    assert not runner.temporary_directories[0].exists()
+    assert runner.temporary_directories[0].exists()
 
 
-def test_frame_count_mismatch_blocks_encoding_and_cleans_temporary_files(
+def test_frame_count_mismatch_blocks_encoding_and_keeps_resume_workspace(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source.mkv"
@@ -137,16 +189,16 @@ def test_frame_count_mismatch_blocks_encoding_and_cleans_temporary_files(
     runner = _FrameRunner()
     engine = _CopyEngine(output_frames=1)
 
-    with pytest.raises(UpscaleError, match="produced 1 frames; expected 2"):
+    with pytest.raises(UpscaleError, match="produced 1 frames; expected 24"):
         _call(source, tmp_path / "output.mkv", runner, engine)
 
     assert len(runner.calls) == 1
     assert engine.directories is not None
-    assert not engine.directories[0].exists()
-    assert not engine.directories[1].exists()
+    assert engine.directories[0].exists()
+    assert engine.directories[1].exists()
 
 
-def test_frame_name_mismatch_blocks_encoding_and_cleans_temporary_files(
+def test_frame_name_mismatch_blocks_encoding_and_keeps_resume_workspace(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source.mkv"
@@ -159,11 +211,11 @@ def test_frame_name_mismatch_blocks_encoding_and_cleans_temporary_files(
 
     assert len(runner.calls) == 1
     assert engine.directories is not None
-    assert not engine.directories[0].exists()
-    assert not engine.directories[1].exists()
+    assert engine.directories[0].exists()
+    assert engine.directories[1].exists()
 
 
-def test_real_esrgan_failure_cleans_temporary_files(tmp_path: Path) -> None:
+def test_real_esrgan_failure_keeps_resume_workspace(tmp_path: Path) -> None:
     source = tmp_path / "source.mkv"
     source.touch()
     engine = _FailedEngine()
@@ -172,8 +224,91 @@ def test_real_esrgan_failure_cleans_temporary_files(tmp_path: Path) -> None:
         _call(source, tmp_path / "output.mkv", _FrameRunner(), engine)
 
     assert engine.directories is not None
-    assert not engine.directories[0].exists()
-    assert not engine.directories[1].exists()
+    assert engine.directories[0].exists()
+    assert engine.directories[1].exists()
+
+
+def test_disk_space_shortfall_blocks_processing(tmp_path: Path) -> None:
+    source = tmp_path / "source.mkv"
+    source.touch()
+    runner = _FrameRunner()
+
+    with pytest.raises(UpscaleError, match="not enough disk space"):
+        _call(
+            source,
+            tmp_path / "output.mkv",
+            runner,
+            _CopyEngine(),
+            disk_checker=_DiskChecker(1),
+        )
+
+    assert runner.calls == []
+
+
+def test_resume_refuses_changed_settings(tmp_path: Path) -> None:
+    source = tmp_path / "source.mkv"
+    source.touch()
+    state_store = _StateStore({"settings_hash": "changed"})
+
+    with pytest.raises(UpscaleError, match="resume refused"):
+        _call(
+            source,
+            tmp_path / "output.mkv",
+            _FrameRunner(),
+            _CopyEngine(),
+            resume=True,
+            state_store=state_store,
+        )
+
+
+def test_chunk_progress_reports_completed_frames(tmp_path: Path) -> None:
+    source = tmp_path / "source.mkv"
+    source.touch()
+    updates: list[tuple[int, int]] = []
+
+    _call(
+        source,
+        tmp_path / "output.mkv",
+        _FrameRunner(),
+        _CopyEngine(),
+        chunk_size=10,
+        progress=lambda done, total: updates.append((done, total)),
+    )
+
+    assert updates == [(10, 24), (20, 24), (24, 24)]
+
+
+def test_resume_skips_completed_chunks(tmp_path: Path) -> None:
+    source = tmp_path / "source.mkv"
+    source.touch()
+    output = tmp_path / "output.mkv"
+    state_store = _StateStore()
+
+    with pytest.raises(RealESRGANError, match="simulated interruption"):
+        _call(
+            source,
+            output,
+            _FrameRunner(),
+            _InterruptedEngine(),
+            state_store=state_store,
+            chunk_size=10,
+        )
+
+    assert state_store.state is not None
+    assert state_store.state["completed_chunks"] == [0]
+
+    runner = _FrameRunner()
+    _call(
+        source,
+        output,
+        runner,
+        _CopyEngine(),
+        resume=True,
+        state_store=state_store,
+        chunk_size=10,
+    )
+
+    assert state_store.state is None
 
 
 def test_realesrgan_cli_dry_run_prints_three_commands(

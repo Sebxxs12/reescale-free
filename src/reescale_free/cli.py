@@ -12,15 +12,18 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
+from .adapters.disk import DiskSpaceChecker as DiskSpaceCheckerAdapter
 from .adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError
 from .adapters.ffprobe import FFprobeAdapter, FFprobeError
 from .adapters.idet import FFmpegIdetAdapter, ScanDetectionError
 from .adapters.realesrgan import RealESRGANEngine, RealESRGANError
 from .adapters.runner import SubprocessRunner
+from .adapters.state_json import JSONStateStore, StateStoreError
 from .adapters.tools import PathToolLocator
 from .app.doctor import format_report, run_doctor
 from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
@@ -99,6 +102,17 @@ def build_parser() -> argparse.ArgumentParser:
                 choices=("png", "jpg"),
                 default="png",
                 help="temporary frame format (default: png)",
+            )
+            command.add_argument(
+                "--chunk-size",
+                type=int,
+                default=1000,
+                help="frames to process per resumable chunk (default: 1000)",
+            )
+            command.add_argument(
+                "--resume",
+                action="store_true",
+                help="continue from a matching .reescale_state.json state",
             )
             command.add_argument(
                 "--deinterlace",
@@ -182,6 +196,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
             gpu_id=args.gpu,
             tile_size=args.tile_size,
             frame_format=args.frame_format,
+            chunk_size=args.chunk_size,
         )
         reader = FFprobeAdapter(runner, ffprobe)
         scan_detector = FFmpegIdetAdapter(runner, ffmpeg)
@@ -212,6 +227,18 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                     f"{REALESRGAN_BINARY} was not found on PATH; "
                     f"use --realesrgan-path or set {REALESRGAN_ENV}."
                 )
+            started = time.monotonic()
+
+            def report_progress(done: int, total: int) -> None:
+                elapsed = max(time.monotonic() - started, 0.001)
+                fps = done / elapsed
+                remaining = max(total - done, 0)
+                eta_s = remaining / fps if fps > 0 else 0
+                print(
+                    f"Progress: {done}/{total} frames (ETA {eta_s:.0f}s)",
+                    file=sys.stderr,
+                )
+
             commands = upscale_realesrgan(
                 args.file,
                 args.output,
@@ -223,6 +250,10 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                 runner=runner,
                 force=args.force,
                 dry_run=args.dry_run,
+                resume=args.resume,
+                state_store=JSONStateStore(args.output.parent / ".reescale_state.json"),
+                disk_checker=DiskSpaceCheckerAdapter(),
+                progress=report_progress,
             )
     except (
         OSError,
@@ -232,9 +263,16 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
         FFprobeError,
         ScanDetectionError,
         FFmpegCommandError,
+        StateStoreError,
     ) as exc:
         print(f"upscale: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print(
+            "upscale: interrupted; use --resume to continue from completed chunks",
+            file=sys.stderr,
+        )
+        return 130
 
     if args.dry_run:
         if len(commands) == 1:

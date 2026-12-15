@@ -76,11 +76,21 @@ class FFmpegCommandBuilder:
         frame_pattern: Path,
         media_info: MediaInfo,
         settings: JobSettings,
+        *,
+        start_frame: int = 0,
+        frame_count: int | None = None,
     ) -> tuple[str, ...]:
         if settings.frame_format not in SUPPORTED_FRAME_FORMATS:
             supported = ", ".join(sorted(SUPPORTED_FRAME_FORMATS))
             raise FFmpegCommandError(f"frame format must be one of: {supported}")
-        filters = self._preprocessing_filters(media_info, settings)
+        filters = list(self._preprocessing_filters(media_info, settings))
+        if start_frame < 0:
+            raise FFmpegCommandError("start frame must be zero or greater")
+        if frame_count is not None:
+            if frame_count < 1:
+                raise FFmpegCommandError("frame count must be one or greater")
+            filters.append(f"trim=start_frame={start_frame}:end_frame={start_frame + frame_count}")
+            filters.append("setpts=PTS-STARTPTS")
         args = [
             self._executable,
             "-hide_banner",

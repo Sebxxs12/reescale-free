@@ -81,6 +81,9 @@ Use cases orchestrating domain logic through ports.
 - `upscale` (Phase 3/4/5): probes a source, selects pre-processing filters,
   then either runs the direct Lanczos encode or extracts, upscales, fits, and
   re-encodes Real-ESRGAN frames. Temporary files are cleaned up on failure.
+- Phase 6: the Real-ESRGAN path processes resumable chunks, persists
+  `.reescale_state.json`, skips completed chunks, checks estimated disk usage,
+  and reports frame progress.
 - `planner` (later phases): turns `MediaInfo` + `JobSettings` into an
   immutable `Plan`, a list of steps with their exact commands, as data.
 - `executor` (Phase 6): runs a `Plan`, handling chunks, resume and progress.
