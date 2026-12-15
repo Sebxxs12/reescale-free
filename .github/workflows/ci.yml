@@ -75,6 +75,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           ffmpeg -version | head -1
+      - name: Show FFmpeg capability listings (diagnostics)
+        run: |
+          echo "--- filters (head)"
+          ffmpeg -hide_banner -filters | sed -n '1,16p' | cat -A | cut -c1-100
+          echo "--- filters (sample entries)"
+          ffmpeg -hide_banner -filters | grep -E ' (scale|bwdif|idet) ' | cat -A | cut -c1-100
+          echo "--- encoders (head)"
+          ffmpeg -hide_banner -encoders | sed -n '1,14p' | cat -A | cut -c1-100
       - run: python -m pip install -e ".[dev]"
       # Exit code 5 means "no tests collected". Tolerated until Phase 2 adds the
       # first integration tests; any other failure still fails the job.
