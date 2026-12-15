@@ -16,6 +16,7 @@ from ..ports import (
     CommandRunner,
     DiskSpaceChecker,
     EncodeCommandBuilder,
+    FrameInterpolator,
     MediaInfoReader,
     ScanTypeDetector,
     StateStore,
@@ -82,6 +83,7 @@ def upscale_realesrgan(
     state_store: StateStore | None = None,
     disk_checker: DiskSpaceChecker | None = None,
     progress: Callable[[int, int], None] | None = None,
+    interpolator: FrameInterpolator | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     """Extract, upscale, fit and encode a video using Real-ESRGAN."""
     if settings.engine != "realesrgan":
@@ -96,7 +98,18 @@ def upscale_realesrgan(
             denoise=settings.denoise,
         )
         frame_rate = processed_frame_rate(media_info.fps, filters)
-        total_frames = math.ceil(media_info.duration_s * float(frame_rate))
+        interpolation_scale = (
+            settings.interpolation_scale if settings.interpolation == "rife" else 1
+        )
+        if settings.interpolation not in {"off", "rife"}:
+            raise UpscaleError("interpolation must be off or rife")
+        if settings.interpolation == "rife" and interpolation_scale not in {2, 3, 4}:
+            raise UpscaleError("interpolation scale must be 2, 3, or 4")
+        frame_rate = frame_rate * interpolation_scale
+        base_total_frames = math.ceil(
+            media_info.duration_s * float(processed_frame_rate(media_info.fps, filters))
+        )
+        total_frames = base_total_frames * interpolation_scale
         width, height = target_dimensions(
             media_info.width,
             media_info.height,
@@ -136,6 +149,16 @@ def upscale_realesrgan(
             force=force,
         )
         upscale_command = engine.build_command(chunk_input, chunk_output, settings)
+        if settings.interpolation == "rife":
+            if interpolator is None:
+                raise UpscaleError("RIFE interpolation is enabled but no interpolator is available")
+            interpolated_output = workspace / "chunk_00000" / "interpolated"
+            rife_command = interpolator.build_command(
+                chunk_output,
+                interpolated_output,
+                settings,
+            )
+            return (extraction_command, upscale_command, rife_command, encode_command)
         return (extraction_command, upscale_command, encode_command)
 
     state = _resume_state(
@@ -167,28 +190,39 @@ def upscale_realesrgan(
                 f"only {free_bytes / 1024 / 1024:.1f} MiB free"
             )
 
-    chunk_count = math.ceil(total_frames / settings.chunk_size)
+    chunk_count = math.ceil(base_total_frames / settings.chunk_size)
     raw_completed = state.get("completed_chunks", [])
     completed_chunk_values = raw_completed if isinstance(raw_completed, list) else []
     completed_chunks = {chunk for chunk in completed_chunk_values if isinstance(chunk, int)}
 
     for chunk_index in range(chunk_count):
         start_frame = chunk_index * settings.chunk_size
-        frame_count = min(settings.chunk_size, total_frames - start_frame)
+        frame_count = min(settings.chunk_size, base_total_frames - start_frame)
         existing_count = len(
-            _frame_range(completed_frames, settings.frame_format, start_frame, frame_count)
+            _frame_range(
+                completed_frames,
+                settings.frame_format,
+                start_frame * interpolation_scale,
+                frame_count * interpolation_scale,
+            )
         )
-        if chunk_index in completed_chunks and existing_count == frame_count:
+        if chunk_index in completed_chunks and existing_count == frame_count * interpolation_scale:
             if progress is not None:
-                progress(min(start_frame + frame_count, total_frames), total_frames)
+                progress(
+                    min((start_frame + frame_count) * interpolation_scale, total_frames),
+                    total_frames,
+                )
             continue
 
         chunk_input = workspace / f"chunk_{chunk_index:05d}" / "input"
         chunk_output = workspace / f"chunk_{chunk_index:05d}" / "output"
+        interpolated_output = workspace / f"chunk_{chunk_index:05d}" / "interpolated"
         chunk_input.mkdir(parents=True, exist_ok=True)
         chunk_output.mkdir(parents=True, exist_ok=True)
+        interpolated_output.mkdir(parents=True, exist_ok=True)
         _clear_directory(chunk_input)
         _clear_directory(chunk_output)
+        _clear_directory(interpolated_output)
 
         frame_pattern = chunk_input / f"frame_%08d.{settings.frame_format}"
         extraction_command = command_builder.build_extract_frames(
@@ -207,16 +241,36 @@ def upscale_realesrgan(
             )
 
         engine.upscale_frames(chunk_input, chunk_output, settings)
-        output_files = _frame_files(chunk_output, settings.frame_format)
-        if len(output_files) != len(input_files):
+        source_output_files = _frame_files(chunk_output, settings.frame_format)
+        if len(source_output_files) != len(input_files):
             raise UpscaleError(
-                f"Real-ESRGAN produced {len(output_files)} frames; expected {len(input_files)}"
+                f"Real-ESRGAN produced {len(source_output_files)} frames; "
+                f"expected {len(input_files)}"
             )
-        if tuple(path.name for path in output_files) != tuple(path.name for path in input_files):
+        if tuple(path.name for path in source_output_files) != tuple(
+            path.name for path in input_files
+        ):
             raise UpscaleError("Real-ESRGAN output frame names do not match the input frames")
 
+        if settings.interpolation == "rife":
+            if interpolator is None:
+                raise UpscaleError("RIFE interpolation is enabled but no interpolator is available")
+            interpolator.interpolate_frames(
+                chunk_output,
+                interpolated_output,
+                settings,
+            )
+            output_files = _frame_files(interpolated_output, settings.frame_format)
+            expected_output_count = len(input_files) * settings.interpolation_scale
+            if len(output_files) != expected_output_count:
+                raise UpscaleError(
+                    f"RIFE produced {len(output_files)} frames; expected {expected_output_count}"
+                )
+        else:
+            output_files = source_output_files
+
         for local_index, output_file in enumerate(output_files):
-            global_index = start_frame + local_index
+            global_index = start_frame * interpolation_scale + local_index
             destination = completed_frames / f"frame_{global_index:08d}.{settings.frame_format}"
             try:
                 output_file.replace(destination)
@@ -235,7 +289,10 @@ def upscale_realesrgan(
         if state_store is not None:
             state_store.save(state)
         if progress is not None:
-            progress(min(start_frame + frame_count, total_frames), total_frames)
+            progress(
+                min((start_frame + frame_count) * interpolation_scale, total_frames),
+                total_frames,
+            )
 
     completed_files = _frame_files(completed_frames, settings.frame_format)
     if len(completed_files) != total_frames:

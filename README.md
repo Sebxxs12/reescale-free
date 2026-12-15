@@ -115,6 +115,12 @@ reescale-free compare episode01_lanczos.mkv episode01_ai.mkv -o comparison.mkv -
 
 # Upscale only a 5-second preview with Lanczos
 reescale-free upscale episode01.mkv -o preview.mkv --engine lanczos --preview-start 30 --preview-seconds 5
+
+# Interpolate Real-ESRGAN frames 2x with RIFE
+reescale-free upscale episode01.mkv -o episode01_48fps.mkv --engine realesrgan --interpolation rife --interpolation-scale 2 --rife-model rife-v4
+
+# Enable RIFE temporal TTA for stronger temporal consistency
+reescale-free upscale episode01.mkv -o episode01_48fps.mkv --engine realesrgan --interpolation rife --temporal-tta
 ```
 
 `doctor`, `probe`, and both `upscale` engines are implemented. Lanczos remains
@@ -161,6 +167,18 @@ denoise = true
 ```
 
 Precedence is `CLI > selected profile > [defaults] > built-in defaults`.
+
+### RIFE frame interpolation
+
+Use `--interpolation rife` with `--engine realesrgan` to double, triple, or
+quadruple the temporal frame count (`--interpolation-scale 2|3|4`). RIFE runs
+after Real-ESRGAN and before the final Lanczos fit. The output frame rate is
+multiplied by the selected scale. `--temporal-tta` enables RIFE temporal TTA,
+which can improve consistency at extra processing cost.
+
+Install `rife-ncnn-vulkan` and select the model with `--rife-model`. You can
+provide the executable with `--rife-path` or `REESCALE_RIFE`. Supported model
+choices are `rife-v4`, `rife-v4.6`, and `rife-v4.25`.
 
 ## Project layout
 
