@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reescale_free"
+version = "0.0.1"
+description = "Free, open-source anime video upscaler built on FFmpeg and Real-ESRGAN"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff", "mypy"]
+
+[project.scripts]
+reescale-free = "reescale_free.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "unit: fast pure-Python tests",
+    "integration: tests that need FFmpeg installed",
+    "slow: tests that need a GPU and the Real-ESRGAN binary",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]

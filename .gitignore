@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Working files produced by the pipeline
+.reescale_state.json
+*_frames/
+*.tmp
+
+# Media is never committed
+*.mkv
+*.mp4
+*.avi
+*.png
+*.jpg
