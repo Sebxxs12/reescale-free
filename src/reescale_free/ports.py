@@ -90,6 +90,16 @@ class UpscaleEngine(Protocol):
     def upscale_frames(self, src: Path, dst: Path, settings: JobSettings) -> None: ...
 
 
+class FrameInterpolator(Protocol):
+    """Interpolates a directory of frames to a higher temporal frame rate."""
+
+    name: str
+
+    def build_command(self, src: Path, dst: Path, settings: JobSettings) -> tuple[str, ...]: ...
+
+    def interpolate_frames(self, src: Path, dst: Path, settings: JobSettings) -> None: ...
+
+
 class StateStore(Protocol):
     """Persists job progress so an interrupted run can resume."""
 

@@ -98,6 +98,20 @@ class _InterruptedEngine(_CopyEngine):
         super().upscale_frames(src, dst, settings)
 
 
+class _RIFEInterpolator:
+    name = "rife"
+
+    def build_command(self, src: Path, dst: Path, settings: JobSettings) -> tuple[str, ...]:
+        return ("rife", str(src), str(dst), "-n", str(settings.interpolation_scale))
+
+    def interpolate_frames(self, src: Path, dst: Path, settings: JobSettings) -> None:
+        source_frames = sorted(src.glob("frame_*.png"))
+        for index, path in enumerate(source_frames):
+            for offset in range(settings.interpolation_scale):
+                frame_number = index * settings.interpolation_scale + offset
+                (dst / f"frame_{frame_number:08d}.png").write_bytes(path.read_bytes())
+
+
 class _StateStore:
     def __init__(self, state: dict[str, object] | None = None) -> None:
         self.state = state
@@ -135,11 +149,18 @@ def _call(
     disk_checker: object | None = None,
     chunk_size: int = 1000,
     progress: object | None = None,
+    interpolation: str = "off",
+    interpolator: object | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     return upscale_realesrgan(
         source,
         output,
-        JobSettings(engine="realesrgan", chunk_size=chunk_size),
+        JobSettings(
+            engine="realesrgan",
+            chunk_size=chunk_size,
+            interpolation=interpolation,
+            interpolation_scale=2,
+        ),
         reader=_Reader(),
         scan_detector=_ScanDetector(),
         command_builder=FFmpegCommandBuilder("ffmpeg"),
@@ -149,6 +170,7 @@ def _call(
         state_store=state_store,  # type: ignore[arg-type]
         disk_checker=disk_checker,  # type: ignore[arg-type]
         progress=progress,  # type: ignore[arg-type]
+        interpolator=interpolator,  # type: ignore[arg-type]
     )
 
 
@@ -276,6 +298,25 @@ def test_chunk_progress_reports_completed_frames(tmp_path: Path) -> None:
     )
 
     assert updates == [(10, 24), (20, 24), (24, 24)]
+
+
+def test_rife_interpolation_doubles_final_frame_count(tmp_path: Path) -> None:
+    source = tmp_path / "source.mkv"
+    source.touch()
+    updates: list[tuple[int, int]] = []
+
+    _call(
+        source,
+        tmp_path / "output.mkv",
+        _FrameRunner(),
+        _CopyEngine(),
+        chunk_size=24,
+        interpolation="rife",
+        interpolator=_RIFEInterpolator(),
+        progress=lambda done, total: updates.append((done, total)),
+    )
+
+    assert updates == [(48, 48)]
 
 
 def test_resume_skips_completed_chunks(tmp_path: Path) -> None:

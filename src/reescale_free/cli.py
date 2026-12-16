@@ -22,6 +22,7 @@ from .adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError
 from .adapters.ffprobe import FFprobeAdapter, FFprobeError
 from .adapters.idet import FFmpegIdetAdapter, ScanDetectionError
 from .adapters.realesrgan import RealESRGANEngine, RealESRGANError
+from .adapters.rife import RIFEError, RIFEInterpolator
 from .adapters.runner import SubprocessRunner
 from .adapters.state_json import JSONStateStore, StateStoreError
 from .adapters.tools import PathToolLocator
@@ -45,6 +46,8 @@ from .domain.models import JobSettings
 PROG = "reescale-free"
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
 REALESRGAN_BINARY = "realesrgan-ncnn-vulkan"
+RIFE_ENV = "REESCALE_RIFE"
+RIFE_BINARY = "rife-ncnn-vulkan"
 
 # Subcommand name -> (help text, phase in which it gets implemented)
 SUBCOMMANDS: dict[str, tuple[str, int]] = {
@@ -157,6 +160,34 @@ def build_parser() -> argparse.ArgumentParser:
                 type=float,
                 default=None,
                 help="limit Lanczos preview to this many seconds",
+            )
+            command.add_argument(
+                "--interpolation",
+                choices=("off", "rife"),
+                default="off",
+                help="frame interpolation engine (Real-ESRGAN only)",
+            )
+            command.add_argument(
+                "--interpolation-scale",
+                type=int,
+                choices=(2, 3, 4),
+                default=2,
+                help="interpolated frame multiplier",
+            )
+            command.add_argument(
+                "--rife-model",
+                default="rife-v4",
+                help="RIFE NCNN Vulkan model",
+            )
+            command.add_argument(
+                "--rife-path",
+                metavar="PATH",
+                help=f"path to {RIFE_BINARY} (or set {RIFE_ENV})",
+            )
+            command.add_argument(
+                "--temporal-tta",
+                action="store_true",
+                help="enable RIFE temporal TTA for consistency",
             )
         elif name == "batch":
             command.add_argument("directory", type=Path, help="input directory")
@@ -283,6 +314,10 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
             tile_size=args.tile_size,
             frame_format=args.frame_format,
             chunk_size=args.chunk_size,
+            interpolation=args.interpolation,
+            interpolation_scale=args.interpolation_scale,
+            rife_model=args.rife_model,
+            temporal_tta=args.temporal_tta,
         )
         reader = FFprobeAdapter(runner, ffprobe)
         scan_detector = FFmpegIdetAdapter(runner, ffmpeg)
@@ -329,6 +364,15 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
 
+            interpolator = None
+            if settings.interpolation == "rife":
+                rife = args.rife_path or os.environ.get(RIFE_ENV) or locator.which(RIFE_BINARY)
+                if rife is None:
+                    raise UpscaleError(
+                        f"{RIFE_BINARY} was not found on PATH; use --rife-path or set {RIFE_ENV}."
+                    )
+                interpolator = RIFEInterpolator(runner, rife)
+
             commands = upscale_realesrgan(
                 args.file,
                 args.output,
@@ -344,6 +388,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                 state_store=JSONStateStore(args.output.parent / ".reescale_state.json"),
                 disk_checker=DiskSpaceCheckerAdapter(),
                 progress=report_progress,
+                interpolator=interpolator,
             )
     except (
         OSError,
@@ -354,6 +399,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
         ScanDetectionError,
         FFmpegCommandError,
         StateStoreError,
+        RIFEError,
     ) as exc:
         print(f"upscale: {exc}", file=sys.stderr)
         return 1

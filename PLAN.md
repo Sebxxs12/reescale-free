@@ -227,10 +227,9 @@ reference and the fallback path.
 
 ## Phase 9 (optional, later)
 
-- Temporal-consistency improvements (frame-neighbor models)
-- Frame interpolation (RIFE ncnn)
-- Simple GUI (web UI or desktop)
-- Pipe-based streaming without temp frames (trade-off: no cheap resume)
+- RIFE NCNN frame interpolation, 2x/3x/4x, optional temporal TTA
+- Temporal-consistency improvements remain optional; streaming and GUI are
+  separate follow-up work
 
 ---
 

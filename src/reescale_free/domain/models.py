@@ -79,3 +79,7 @@ class JobSettings:
     tile_size: int = 0
     frame_format: str = "png"
     chunk_size: int = 1000
+    interpolation: str = "off"
+    interpolation_scale: int = 2
+    rife_model: str = "rife-v4"
+    temporal_tta: bool = False
