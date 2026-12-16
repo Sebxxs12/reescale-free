@@ -43,8 +43,9 @@ Immutable dataclasses and pure functions.
   `StreamInfo`, `JobSettings`, `ScanType`, `CommandResult`.
 - `aspect.py` (Phase 3): display-aspect-preserving target dimensions, including
   anamorphic sample aspect ratios.
-- Later phases add: filter-chain selection (Phase 4), the `Plan` model and
-  chunking (Phase 5/6).
+- `filters.py` (Phase 4): select deinterlacing, inverse-telecine and denoise
+  filters from scan type and job settings.
+- Later phases add the `Plan` model and chunking (Phase 5/6).
 
 Everything here is unit-testable without FFmpeg, a GPU or a filesystem.
 
@@ -67,7 +68,7 @@ Everything else is plain modules and functions.
 ### `adapters/`
 
 The real implementations: subprocess runner, PATH lookup, ffprobe JSON parser,
-FFmpeg `idet` scan detector and Lanczos encode command builder, Real-ESRGAN
+FFmpeg `idet` scan detector, Lanczos encode command builder, Real-ESRGAN
 wrapper, JSON state file. Adapters may be tested against the real tools
 (`integration` and `slow` markers).
 
@@ -77,7 +78,8 @@ Use cases orchestrating domain logic through ports.
 
 - `doctor` (Phase 1): checks the environment.
 - `probe` (Phase 2): combines metadata and scan-type ports into `MediaInfo`.
-- `upscale` (Phase 3): probes a source, builds a Lanczos command, and executes it.
+- `upscale` (Phase 3/4): probes a source, selects pre-processing filters, builds
+  a Lanczos command, and executes it.
 - `planner` (later phases): turns `MediaInfo` + `JobSettings` into an
   immutable `Plan`, a list of steps with their exact commands, as data.
 - `executor` (Phase 5/6): runs a `Plan`, handling chunks, resume and progress.

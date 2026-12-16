@@ -99,8 +99,8 @@ reescale-free batch ./episodes --out ./episodes_1080p --target 1080
 
 `doctor`, `probe`, and the Lanczos `upscale` command are implemented. Upscale
 supports `--target`, `--codec`, `--crf`, `--dry-run`, and `--force` (required
-to replace an existing output). The Real-ESRGAN options and batch command are
-planned.
+to replace an existing output), plus `--deinterlace auto|off|force` and
+`--denoise`. Real-ESRGAN options and batch processing are planned.
 
 ## Project layout
 
