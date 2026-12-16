@@ -93,19 +93,23 @@ Test markers: `unit` (pure Python, fast), `integration` (needs FFmpeg),
 reference and the fallback path.
 
 **Deliverables**
-- `encode.py`: build the FFmpeg command (scale to target keeping aspect ratio,
-  10-bit x265/x264, CRF, copy audio and subtitles, preserve metadata)
-- Aspect ratio logic: target height 1080, width computed and made even,
-  handle anamorphic DVD (SAR != 1)
+- `domain/aspect.py`: calculate an even target width from display aspect ratio,
+  including anamorphic DVD sources (SAR != 1)
+- `adapters/ffmpeg.py`: build the FFmpeg command (Lanczos scale, square-pixel
+  output, 10-bit x265/x264, CRF, copy audio/subtitles, preserve metadata)
+- `app/upscale.py`: validate output safety, build the command, and execute it
+  through the `CommandRunner` port
 - `reescale-free upscale FILE -o OUT --engine lanczos`
-- `--dry-run` prints the exact FFmpeg command
+- `--dry-run` prints the exact FFmpeg command; `--force` explicitly replaces
+  an existing output
 
 **Acceptance tests**
-- unit: command builder for 4:3, 16:9, anamorphic 720x480, odd dimensions
+- unit: command builder and aspect calculation for 4:3, 16:9, anamorphic
+  720x480, odd dimensions
 - integration: synthetic 480p clip -> 1080p output, verify with ffprobe
   (resolution, pix_fmt, duration within 0.1 s, audio stream preserved)
 - integration: subtitles and multiple audio tracks survive muxing
-- Output never overwrites input; existing output requires `--force`
+- unit: output never overwrites input; existing output requires `--force`
 
 ---
 

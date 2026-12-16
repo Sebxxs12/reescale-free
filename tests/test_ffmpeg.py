@@ -1,0 +1,96 @@
+"""Unit tests for FFmpeg's baseline encoding command builder."""
+
+from pathlib import Path
+
+import pytest
+
+from reescale_free.adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError
+from reescale_free.domain.models import JobSettings, MediaInfo
+
+pytestmark = pytest.mark.unit
+
+
+def _media_info(
+    width: int = 720,
+    height: int = 480,
+    sar: tuple[int, int] = (8, 9),
+) -> MediaInfo:
+    return MediaInfo(
+        path=Path("input.mkv"),
+        width=width,
+        height=height,
+        fps=23.976,
+        duration_s=60.0,
+        codec="mpeg2video",
+        pix_fmt="yuv420p",
+        sar=sar,
+    )
+
+
+def test_command_scales_anamorphic_dvd_and_preserves_streams() -> None:
+    command = FFmpegCommandBuilder("ffmpeg").build(
+        Path("input file.mkv"),
+        Path("output file.mkv"),
+        _media_info(),
+        JobSettings(engine="lanczos"),
+    )
+
+    assert command[0] == "ffmpeg"
+    assert command[command.index("-i") + 1] == "input file.mkv"
+    assert command[command.index("-vf") + 1] == "scale=1440:1080:flags=lanczos,setsar=1"
+    assert command[command.index("-pix_fmt") + 1] == "yuv420p10le"
+    assert command[command.index("-c:v") + 1] == "libx265"
+    assert command[command.index("-crf") + 1] == "20"
+    assert command[command.index("-map_metadata") + 1] == "0"
+    assert command[command.index("-map_chapters") + 1] == "0"
+    assert command.count("-map") == 3
+    assert command[command.index("-c:a") + 1] == "copy"
+    assert command[command.index("-c:s") + 1] == "copy"
+    assert "-n" in command
+    assert command[-1] == "output file.mkv"
+
+
+def test_command_uses_x264_crf_and_force_overwrite() -> None:
+    command = FFmpegCommandBuilder("ffmpeg").build(
+        Path("input.mkv"),
+        Path("output.mkv"),
+        _media_info(width=1920, height=1080, sar=(1, 1)),
+        JobSettings(target_height=720, engine="lanczos", codec="libx264", crf=23),
+        force=True,
+    )
+    assert command[command.index("-vf") + 1] == "scale=1280:720:flags=lanczos,setsar=1"
+    assert command[command.index("-c:v") + 1] == "libx264"
+    assert command[command.index("-crf") + 1] == "23"
+    assert "-y" in command
+    assert "-n" not in command
+
+
+@pytest.mark.parametrize("crf", [-1, 52])
+def test_builder_rejects_crf_outside_supported_range(crf: int) -> None:
+    with pytest.raises(FFmpegCommandError, match="CRF"):
+        FFmpegCommandBuilder("ffmpeg").build(
+            Path("input.mkv"),
+            Path("output.mkv"),
+            _media_info(),
+            JobSettings(engine="lanczos", crf=crf),
+        )
+
+
+def test_builder_rejects_unknown_codec() -> None:
+    with pytest.raises(FFmpegCommandError, match="codec"):
+        FFmpegCommandBuilder("ffmpeg").build(
+            Path("input.mkv"),
+            Path("output.mkv"),
+            _media_info(),
+            JobSettings(engine="lanczos", codec="vp9"),
+        )
+
+
+def test_builder_rejects_odd_target_height() -> None:
+    with pytest.raises(FFmpegCommandError, match="even"):
+        FFmpegCommandBuilder("ffmpeg").build(
+            Path("input.mkv"),
+            Path("output.mkv"),
+            _media_info(),
+            JobSettings(target_height=1079, engine="lanczos"),
+        )

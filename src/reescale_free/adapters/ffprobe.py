@@ -83,8 +83,12 @@ def parse_ffprobe_json(path: Path, output: str) -> MediaInfo:
     if duration_s is None:
         raise FFprobeError("ffprobe did not report a valid media duration")
 
-    sar = _parse_ratio(video.get("sample_aspect_ratio"), "sample aspect ratio") or (1, 1)
+    sar = _parse_ratio(video.get("sample_aspect_ratio"), "sample aspect ratio")
     dar = _parse_ratio(video.get("display_aspect_ratio"), "display aspect ratio")
+    if sar is None and dar is not None:
+        derived_sar = Fraction(dar[0] * height, dar[1] * width)
+        sar = (derived_sar.numerator, derived_sar.denominator)
+    sar = sar or (1, 1)
     if dar is None:
         derived_dar = Fraction(width * sar[0], height * sar[1])
         dar = (derived_dar.numerator, derived_dar.denominator)
