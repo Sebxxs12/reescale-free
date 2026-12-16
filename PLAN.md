@@ -228,8 +228,18 @@ reference and the fallback path.
 ## Phase 9 (optional, later)
 
 - RIFE NCNN frame interpolation, 2x/3x/4x, optional temporal TTA
-- Temporal-consistency improvements remain optional; streaming and GUI are
-  separate follow-up work
+- Temporal-consistency improvements remain optional follow-up work
+
+---
+
+## Phase 10: desktop GUI and Windows executable
+
+- PySide6 desktop window for source selection and output download
+- Drag-and-drop input, engine/settings controls, progress and live previews
+- Open result or output folder after completion
+- PyInstaller Windows executable spec
+- GitHub Actions artifact workflow for `desktop-v*` tags
+- External FFmpeg/ffprobe, Real-ESRGAN and RIFE tools remain separate runtime dependencies
 
 ---
 

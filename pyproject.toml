@@ -14,9 +14,12 @@ dependencies = ["tomli>=2.0; python_version<'3.11'"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff", "mypy"]
+gui = ["PySide6>=6.7"]
+packaging = ["PyInstaller>=6.0"]
 
 [project.scripts]
 reescale-free = "reescale_free.cli:main"
+reescale-free-gui = "reescale_free.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
