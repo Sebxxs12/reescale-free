@@ -87,6 +87,8 @@ Use cases orchestrating domain logic through ports.
 - `batch` (Phase 7): discovers media, processes it sequentially through the
   upscale use cases, isolates per-file failures, skips existing outputs, and
   writes a per-run `batch.log`.
+- `quality` (Phase 8): builds side-by-side FFmpeg comparisons and PSNR/SSIM
+  metric commands; preview mode adds source-range arguments to Lanczos encode.
 - `planner` (later phases): turns `MediaInfo` + `JobSettings` into an
   immutable `Plan`, a list of steps with their exact commands, as data.
 - `executor` (Phase 6): runs a `Plan`, handling chunks, resume and progress.

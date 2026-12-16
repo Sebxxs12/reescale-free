@@ -26,6 +26,19 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
 
+  package:
+    name: Package build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+
   typecheck:
     name: Type check (mypy)
     runs-on: ubuntu-latest
@@ -102,7 +115,7 @@ jobs:
   ci-ok:
     name: CI passed
     if: always()
-    needs: [lint, typecheck, unit, integration]
+    needs: [lint, typecheck, package, unit, integration]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all jobs succeeded

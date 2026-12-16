@@ -39,6 +39,8 @@ def upscale_lanczos(
     runner: CommandRunner,
     force: bool = False,
     dry_run: bool = False,
+    preview_start: float = 0,
+    preview_seconds: float | None = None,
 ) -> tuple[str, ...]:
     """Probe, build and optionally run a single-file Lanczos encode."""
     if settings.engine != "lanczos":
@@ -51,6 +53,8 @@ def upscale_lanczos(
         media_info,
         settings,
         force=force,
+        preview_start=preview_start,
+        preview_seconds=preview_seconds,
     )
     if dry_run:
         return command
