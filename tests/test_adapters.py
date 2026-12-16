@@ -86,6 +86,29 @@ def test_locator_returns_none_when_missing(tmp_path: Path, monkeypatch: pytest.M
     assert PathToolLocator().which("faketool") is None
 
 
+@pytest.mark.parametrize("name", ["ffmpeg", "ffprobe"])
+def test_locator_finds_winget_ffmpeg(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("reescale_free.adapters.tools.sys.platform", "win32")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    binary = (
+        tmp_path
+        / "Microsoft"
+        / "WinGet"
+        / "Packages"
+        / "Gyan.FFmpeg_test"
+        / "ffmpeg-9.1-full_build"
+        / "bin"
+        / f"{name}.exe"
+    )
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+
+    assert PathToolLocator().which(name) == str(binary)
+
+
 @POSIX_ONLY
 def test_locator_ignores_non_executable_file_on_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

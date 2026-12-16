@@ -144,9 +144,11 @@ pyinstaller reescale_free.spec
 .\dist\reescale-free.exe
 ```
 
-The executable is a PySide6 launcher. FFmpeg/ffprobe and optional Real-ESRGAN or
-RIFE binaries must still be installed and available on `PATH`, or be configured
-through their environment variables.
+The executable is a PySide6 launcher. FFmpeg/ffprobe must be installed; on
+Windows, the app also detects the standard Gyan FFmpeg WinGet installation when
+it is not on `PATH`. Other FFmpeg installations and optional Real-ESRGAN or RIFE
+binaries must be available on `PATH` or configured through their environment
+variables.
 
 `doctor`, `probe`, and both `upscale` engines are implemented. Lanczos remains
 the default and serves as the no-AI reference. Real-ESRGAN runs through

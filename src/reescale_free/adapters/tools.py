@@ -14,7 +14,25 @@ class PathToolLocator:
     def which(self, name: str) -> str | None:
         if os.sep in name or (os.altsep is not None and os.altsep in name):
             return self._explicit(Path(name))
-        return shutil.which(name)
+        found = shutil.which(name)
+        if found is not None:
+            return found
+        return self._winget_ffmpeg_tool(name)
+
+    @staticmethod
+    def _winget_ffmpeg_tool(name: str) -> str | None:
+        if not sys.platform.startswith("win") or name not in {"ffmpeg", "ffprobe"}:
+            return None
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data is None:
+            return None
+
+        packages = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+        for binary_dir in sorted(packages.glob("Gyan.FFmpeg_*/ffmpeg-*-full_build/bin")):
+            binary = binary_dir / f"{name}.exe"
+            if binary.is_file():
+                return str(binary)
+        return None
 
     @staticmethod
     def _explicit(path: Path) -> str | None:

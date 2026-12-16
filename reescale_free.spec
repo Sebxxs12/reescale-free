@@ -3,8 +3,8 @@
 block_cipher = None
 
 a = Analysis(
-    ["src/reescale_free/gui.py"],
-    pathex=["."],
+    ["gui_launcher.py"],
+    pathex=["src"],
     binaries=[],
     datas=[],
     hiddenimports=["PySide6"],
