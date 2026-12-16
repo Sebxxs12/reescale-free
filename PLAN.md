@@ -190,10 +190,11 @@ reference and the fallback path.
 **Goal:** process whole seasons with one command.
 
 **Deliverables**
-- `reescale-free batch DIR --out DIR` with glob filters, skip-existing,
-  sequential queue, per-file log and summary
+- `reescale-free batch DIR --out DIR` with repeatable glob filters, skip-existing,
+  sequential queue, per-file `batch.log`, and final summary
 - Config file (`reescale_free.toml`): defaults and named profiles
   (`dvd-anime`, `web-anime`, `fast`, `quality`)
+- Precedence: CLI overrides > selected profile > config defaults > built-in defaults
 - Per-file failure does not stop the queue; non-zero exit if any failed
 
 **Acceptance tests**

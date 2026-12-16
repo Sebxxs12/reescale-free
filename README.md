@@ -105,6 +105,10 @@ reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine realesrgan -
 
 # Upscale a whole folder
 reescale-free batch ./episodes --out ./episodes_1080p --target 1080
+
+# Use a named profile or a TOML config
+reescale-free batch ./episodes --out ./episodes_1080p --profile dvd-anime
+reescale-free batch ./episodes --out ./episodes_1080p --config reescale_free.toml --profile quality
 ```
 
 `doctor`, `probe`, and both `upscale` engines are implemented. Lanczos remains
@@ -123,7 +127,34 @@ Real-ESRGAN jobs use 1000-frame chunks by default. Each chunk is tracked in
 `.reescale_state.json` beside the output. `--resume` skips completed chunks,
 but refuses to continue if input, output, settings, frame count, or chunk size
 changed. Temporary chunk frames are removed after a successful encode.
-Batch processing is planned for Phase 7.
+Batch processing is sequential and continues after a corrupt or failed file. It
+skips existing outputs by default; use `--force` to replace them. `--pattern`
+can be repeated to limit the input glob. A batch run writes `batch.log` and
+returns a non-zero exit code when at least one file fails.
+
+Named profiles are `dvd-anime`, `web-anime`, `fast`, and `quality`. You can
+also create `reescale_free.toml`:
+
+```toml
+[defaults]
+engine = "lanczos"
+target_height = 1080
+codec = "libx265"
+crf = 20
+deinterlace = "auto"
+denoise = false
+
+[profiles.quality]
+engine = "realesrgan"
+target_height = 1080
+model = "realesr-animevideov3"
+scale = 4
+codec = "libx265"
+crf = 18
+denoise = true
+```
+
+Precedence is `CLI > selected profile > [defaults] > built-in defaults`.
 
 ## Project layout
 
