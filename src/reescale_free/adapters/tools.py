@@ -8,6 +8,12 @@ import sys
 from pathlib import Path
 
 
+def _is_windows() -> bool:
+    """Single place that asks the OS question, so tests can patch it without touching
+    ``sys.platform`` (which Python's own ``shutil`` also reads)."""
+    return sys.platform.startswith("win")
+
+
 class PathToolLocator:
     """Finds a tool by bare name (searching ``PATH``) or by explicit file path."""
 
@@ -21,7 +27,7 @@ class PathToolLocator:
 
     @staticmethod
     def _winget_ffmpeg_tool(name: str) -> str | None:
-        if not sys.platform.startswith("win") or name not in {"ffmpeg", "ffprobe"}:
+        if not _is_windows() or name not in {"ffmpeg", "ffprobe"}:
             return None
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data is None:
@@ -37,7 +43,7 @@ class PathToolLocator:
     @staticmethod
     def _explicit(path: Path) -> str | None:
         candidates = [path]
-        if sys.platform.startswith("win") and path.suffix == "":
+        if _is_windows() and path.suffix == "":
             candidates.append(path.with_suffix(".exe"))
         for candidate in candidates:
             if candidate.is_file() and os.access(candidate, os.X_OK):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 try:
     from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
-    from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
+    from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QPixmap
     from PySide6.QtWidgets import (
         QApplication,
         QComboBox,
@@ -486,22 +486,12 @@ class ReescaleMainWindow(QMainWindow):
     def open_output(self) -> None:
         if self.output_path is None:
             return
-        try:
-            os.startfile(self.output_path)
-        except AttributeError:
-            from PySide6.QtGui import QDesktopServices
-
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.output_path)))
+        _open_path(self.output_path)
 
     def open_folder(self) -> None:
         if self.output_path is None:
             return
-        try:
-            os.startfile(self.output_path.parent)
-        except AttributeError:
-            from PySide6.QtGui import QDesktopServices
-
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.output_path.parent)))
+        _open_path(self.output_path.parent)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         mime = event.mimeData()
@@ -519,11 +509,19 @@ class ReescaleMainWindow(QMainWindow):
                 self.set_source(path)
 
 
+def _open_path(path: Path) -> None:
+    """Open a file or folder with the system's default application."""
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
 def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     window = ReescaleMainWindow()
     window.show()
-    return app.exec()
+    return int(app.exec())
 
 
 if __name__ == "__main__":

@@ -40,3 +40,13 @@ src = ["src", "tests"]
 python_version = "3.10"
 strict = true
 files = ["src"]
+
+# PySide6 is an optional extra ([gui]) that the type-check job does not install. Treat its
+# types as Any when absent, and allow the GUI classes to subclass Qt classes.
+[[tool.mypy.overrides]]
+module = "PySide6.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "reescale_free.gui"
+disallow_subclassing_any = false

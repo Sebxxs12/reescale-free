@@ -90,7 +90,9 @@ def test_locator_returns_none_when_missing(tmp_path: Path, monkeypatch: pytest.M
 def test_locator_finds_winget_ffmpeg(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("reescale_free.adapters.tools.sys.platform", "win32")
+    # Patch the locator's own OS check, never sys.platform: shutil.which reads that too and
+    # on Python 3.12+ would try to call Windows-only APIs on Linux.
+    monkeypatch.setattr("reescale_free.adapters.tools._is_windows", lambda: True)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     binary = (
