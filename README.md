@@ -77,14 +77,15 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
-## Usage (planned CLI)
+## Usage
 
 ```bash
 # Check that external tools are available
 reescale-free doctor
 
-# Inspect a file and show the planned pipeline (no processing)
+# Inspect a file's metadata and detected scan type
 reescale-free probe episode01.mkv
+reescale-free probe episode01.mkv --json
 
 # Upscale a single file to 1080p
 reescale-free upscale episode01.mkv -o episode01_1080p.mkv
@@ -93,8 +94,9 @@ reescale-free upscale episode01.mkv -o episode01_1080p.mkv
 reescale-free batch ./episodes --out ./episodes_1080p --target 1080
 ```
 
-Planned options: `--target`, `--model`, `--scale`, `--crf`, `--codec`,
-`--deinterlace auto|off|force`, `--denoise`, `--resume`, `--dry-run`.
+`doctor` and `probe` are implemented. The upscale and batch commands and their
+options (`--target`, `--model`, `--scale`, `--crf`, `--codec`,
+`--deinterlace auto|off|force`, `--denoise`, `--resume`, `--dry-run`) are planned.
 
 ## Project layout
 
@@ -105,7 +107,7 @@ reescale-free/
 │   ├── domain/            # pure models and logic, no I/O
 │   ├── ports.py           # interfaces (Protocols) the app depends on
 │   ├── adapters/          # ffmpeg/ffprobe, Real-ESRGAN, subprocess, state file
-│   ├── app/               # use cases: doctor, planner, executor, batch
+│   ├── app/               # use cases: doctor, probe, planner, executor, batch
 │   └── config/            # settings files and profiles
 ├── tests/                 # pytest suite (includes architecture rules)
 ├── docs/ARCHITECTURE.md   # layers, dependency rules, design decisions
@@ -118,9 +120,26 @@ layers; they are enforced by the test suite.
 
 ## Development
 
+Create a local virtual environment and install the development dependencies:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+```
+
+The `.venv/` directory is ignored by Git. On Windows, install FFmpeg separately
+so both `ffmpeg` and `ffprobe` are available in `PATH`:
+
+```powershell
+winget install --id Gyan.FFmpeg --exact
+```
+
+Then run the tests using the virtual environment. Unit tests need no external
+tools; integration tests use FFmpeg. Slow GPU tests are opt-in:
+
 ```bash
-pytest                 # run the test suite
-pytest -m "not slow"   # skip tests that need FFmpeg / GPU
+.\.venv\Scripts\python.exe -m pytest -m "unit or integration"
+.\.venv\Scripts\python.exe -m pytest -m slow
 ```
 
 Each phase in [PLAN.md](PLAN.md) has explicit acceptance tests. A phase is

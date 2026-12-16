@@ -7,14 +7,19 @@ use cases in ``app/``.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from . import __version__
+from .adapters.ffprobe import FFprobeAdapter, FFprobeError
+from .adapters.idet import FFmpegIdetAdapter, ScanDetectionError
 from .adapters.runner import SubprocessRunner
 from .adapters.tools import PathToolLocator
 from .app.doctor import format_report, run_doctor
+from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
 
 PROG = "reescale-free"
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
@@ -27,7 +32,7 @@ SUBCOMMANDS: dict[str, tuple[str, int]] = {
     "batch": ("Upscale every file in a folder", 7),
     "compare": ("Compare two videos", 8),
 }
-IMPLEMENTED = frozenset({"doctor"})
+IMPLEMENTED = frozenset({"doctor", "probe"})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -45,6 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
                 metavar="PATH",
                 help=f"path to realesrgan-ncnn-vulkan (or set {REALESRGAN_ENV})",
             )
+        elif name == "probe":
+            command.add_argument("file", type=Path, help="input media file")
+            command.add_argument("--json", action="store_true", help="print machine-readable JSON")
     return parser
 
 
@@ -60,6 +68,29 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
+def _cmd_probe(args: argparse.Namespace) -> int:
+    try:
+        runner = SubprocessRunner()
+        locator = PathToolLocator()
+        ffprobe = locator.which("ffprobe")
+        if ffprobe is None:
+            raise ProbeError("ffprobe was not found on PATH; run `reescale-free doctor` for help.")
+        ffmpeg = locator.which("ffmpeg")
+        if ffmpeg is None:
+            raise ProbeError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
+        info = probe_media(
+            args.file,
+            FFprobeAdapter(runner, ffprobe),
+            FFmpegIdetAdapter(runner, ffmpeg),
+        )
+    except (ProbeError, FFprobeError, ScanDetectionError) as exc:
+        print(f"probe: {exc}", file=sys.stderr)
+        return 1
+    output = media_info_to_dict(info) if args.json else format_media_info(info)
+    print(json.dumps(output, indent=2) if args.json else output)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -70,6 +101,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "doctor":
         return _cmd_doctor(args)
+    if args.command == "probe":
+        return _cmd_probe(args)
 
     phase = SUBCOMMANDS[args.command][1]
     print(
