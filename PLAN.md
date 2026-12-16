@@ -141,20 +141,26 @@ reference and the fallback path.
 **Goal:** frame-by-frame Real-ESRGAN upscale.
 
 **Deliverables**
-- `upscale.py`: wrapper over `realesrgan-ncnn-vulkan`
-  (`-n realesr-animevideov3 -s 2|3|4`, `-f png|jpg`, GPU id, tile size)
-- Frame flow v1 (simple): extract frames to a temp dir -> upscale directory ->
-  encode from frames. Easy to debug and the base for resume.
-- Fit step: Lanczos to exact target after the model pass
-- `--engine realesrgan|lanczos`, `--model`, `--scale`, `--gpu`
+- `adapters/realesrgan.py`: wrapper over `realesrgan-ncnn-vulkan`
+  (`-n MODEL -s 2|3|4 -f png|jpg -g GPU -t TILE`)
+- `app/upscale.py`: extract pre-processed frames into a temporary directory,
+  upscale them, verify output names/count, fit with Lanczos to the exact target,
+  then encode and mux audio, subtitles, and metadata from the source
+- Always clean temporary frames on success and failure
+- `--engine realesrgan|lanczos`, `--model`, `--scale`, `--gpu`, `--tile-size`,
+  and `--frame-format`
+- Keep the output frame rate consistent with deinterlacing/IVTC (`bwdif`
+  doubles it; `fieldmatch,decimate` reduces 29.97 fps to 23.976 fps)
 
 **Acceptance tests**
-- unit: command builder, scale/model validation
+- unit: Real-ESRGAN command builder, scale/model and GPU/tile validation
+- integration: synthetic frame sequence is extracted, fitted, and muxed with
+  audio/subtitles and metadata; frame count and duration are preserved
 - slow: 10-frame clip upscaled; output frame count equals input frame count
 - slow: PSNR/SSIM of AI output vs. Lanczos baseline computed and logged
   (sanity check only; sharper edges expected, no strict threshold)
-- Failure handling: binary crash or missing model returns a clear error and
-  cleans up temp files
+- Failure handling: binary crash, missing model, or frame mismatch returns a
+  clear error and cleans up temp files
 
 ---
 

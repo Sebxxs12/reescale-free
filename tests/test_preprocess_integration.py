@@ -119,7 +119,7 @@ def test_interlaced_input_is_deinterlaced_to_progressive(tmp_path: Path) -> None
     output_path = tmp_path / "progressive.mkv"
     command = _encode(input_path, output_path, runner, ffmpeg, ffprobe)
 
-    assert command[command.index("-vf") + 1].startswith("bwdif,")
+    assert command[command.index("-vf") + 1].startswith("bwdif=mode=send_field,")
     output_info = FFprobeAdapter(runner, ffprobe).read(output_path)
     assert output_info.field_order == "progressive"
 

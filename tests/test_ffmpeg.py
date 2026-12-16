@@ -1,6 +1,7 @@
 """Unit tests for FFmpeg's baseline encoding command builder."""
 
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -84,7 +85,7 @@ def test_selected_preprocessing_filters_precede_scaling() -> None:
         JobSettings(engine="lanczos", denoise=True),
     )
     assert command[command.index("-vf") + 1] == (
-        "bwdif,hqdn3d=1.5:1.5:6:6,scale=1440:1080:flags=lanczos,setsar=1"
+        "bwdif=mode=send_field,hqdn3d=1.5:1.5:6:6,scale=1440:1080:flags=lanczos,setsar=1"
     )
 
 
@@ -117,3 +118,37 @@ def test_builder_rejects_odd_target_height() -> None:
             _media_info(),
             JobSettings(target_height=1079, engine="lanczos"),
         )
+
+
+def test_extract_command_preserves_frame_rate_and_preprocesses_interlaced_video() -> None:
+    command = FFmpegCommandBuilder("ffmpeg").build_extract_frames(
+        Path("source.mkv"),
+        Path("frames/frame_%08d.png"),
+        replace(_media_info(), scan_type=ScanType.INTERLACED),
+        JobSettings(engine="realesrgan"),
+    )
+
+    assert command[:4] == ("ffmpeg", "-hide_banner", "-nostdin", "-y")
+    assert command[command.index("-vf") + 1] == "bwdif=mode=send_field"
+    assert command[command.index("-fps_mode") + 1] == "passthrough"
+    assert command[-1].endswith("frame_%08d.png")
+
+
+def test_encode_command_uses_processed_rate_and_original_audio_metadata() -> None:
+    command = FFmpegCommandBuilder("ffmpeg").build_from_frames(
+        Path("frames/frame_%08d.png"),
+        Path("source.mkv"),
+        Path("output.mkv"),
+        _media_info(),
+        JobSettings(target_height=720, engine="realesrgan"),
+        Fraction(24000, 1001),
+        force=True,
+    )
+
+    assert command[command.index("-framerate") + 1] == "24000/1001"
+    assert command[command.index("-map_metadata") + 1] == "1"
+    assert command[command.index("-map_chapters") + 1] == "1"
+    assert command[command.index("-map") + 1] == "0:v:0"
+    assert command[command.index("-vf") + 1] == "scale=960:720:flags=lanczos,setsar=1"
+    assert command[command.index("-map", command.index("-map") + 1) + 1] == "1:a?"
+    assert "-y" in command

@@ -75,3 +75,6 @@ class JobSettings:
     crf: int = 20
     deinterlace: str = "auto"
     denoise: bool = False
+    gpu_id: int = 0
+    tile_size: int = 0
+    frame_format: str = "png"

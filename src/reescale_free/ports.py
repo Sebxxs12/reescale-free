@@ -6,6 +6,7 @@ Adapters implement these; tests replace them with fakes.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -41,7 +42,7 @@ class ScanTypeDetector(Protocol):
 
 
 class EncodeCommandBuilder(Protocol):
-    """Builds a no-shell command that encodes a source media file."""
+    """Builds no-shell FFmpeg commands for a media job."""
 
     def build(
         self,
@@ -53,11 +54,33 @@ class EncodeCommandBuilder(Protocol):
         force: bool,
     ) -> tuple[str, ...]: ...
 
+    def build_extract_frames(
+        self,
+        input_path: Path,
+        frame_pattern: Path,
+        media_info: MediaInfo,
+        settings: JobSettings,
+    ) -> tuple[str, ...]: ...
+
+    def build_from_frames(
+        self,
+        frame_pattern: Path,
+        input_path: Path,
+        output_path: Path,
+        media_info: MediaInfo,
+        settings: JobSettings,
+        frame_rate: Fraction,
+        *,
+        force: bool,
+    ) -> tuple[str, ...]: ...
+
 
 class UpscaleEngine(Protocol):
     """A way of turning a directory of low-res frames into high-res frames."""
 
     name: str
+
+    def build_command(self, src: Path, dst: Path, settings: JobSettings) -> tuple[str, ...]: ...
 
     def upscale_frames(self, src: Path, dst: Path, settings: JobSettings) -> None: ...
 
