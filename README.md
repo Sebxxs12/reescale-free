@@ -97,6 +97,12 @@ reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine realesrgan -
 # Preview the commands without running them
 reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine lanczos --dry-run
 
+# Process the Real-ESRGAN job in resumable chunks
+reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine realesrgan --chunk-size 1000
+
+# Continue an interrupted matching job
+reescale-free upscale episode01.mkv -o episode01_1080p.mkv --engine realesrgan --chunk-size 1000 --resume
+
 # Upscale a whole folder
 reescale-free batch ./episodes --out ./episodes_1080p --target 1080
 ```
@@ -110,9 +116,13 @@ Supported model names are `realesr-animevideov3`, `realesrgan-x4plus`,
 `realesrgan-x4plus-anime`, and `realesrnet-x4plus`. The AI path extracts frames
 to a temporary directory, upscales and fits them with Lanczos, then encodes
 them with audio, subtitles, and metadata from the source; temporary frames are
-removed on success or failure. `--dry-run` prints all three commands without
+removed after success and retained as resumable state after an interrupted AI job. `--dry-run` prints all three commands without
 executing them. `--force` is required to replace an existing output.
 `--deinterlace auto|off|force` and `--denoise` apply to either engine.
+Real-ESRGAN jobs use 1000-frame chunks by default. Each chunk is tracked in
+`.reescale_state.json` beside the output. `--resume` skips completed chunks,
+but refuses to continue if input, output, settings, frame count, or chunk size
+changed. Temporary chunk frames are removed after a successful encode.
 Batch processing is planned for Phase 7.
 
 ## Project layout

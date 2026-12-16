@@ -60,6 +60,9 @@ class EncodeCommandBuilder(Protocol):
         frame_pattern: Path,
         media_info: MediaInfo,
         settings: JobSettings,
+        *,
+        start_frame: int = 0,
+        frame_count: int | None = None,
     ) -> tuple[str, ...]: ...
 
     def build_from_frames(
@@ -93,3 +96,9 @@ class StateStore(Protocol):
     def save(self, state: dict[str, Any]) -> None: ...
 
     def clear(self) -> None: ...
+
+
+class DiskSpaceChecker(Protocol):
+    """Reports free filesystem capacity for temporary-frame storage."""
+
+    def free_bytes(self, directory: Path) -> int: ...
