@@ -56,8 +56,9 @@ SUBCOMMANDS: dict[str, tuple[str, int]] = {
     "upscale": ("Upscale a single file", 3),
     "batch": ("Upscale every file in a folder", 7),
     "compare": ("Compare two videos", 8),
+    "gui": ("Open the desktop upscaler window", 10),
 }
-IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch", "compare"})
+IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch", "compare", "gui"})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -589,6 +590,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_batch(args)
     if args.command == "compare":
         return _cmd_compare(args)
+    if args.command == "gui":
+        try:
+            from .gui import main as gui_main
+        except ImportError:
+            print(
+                'gui: PySide6 is not installed; install it with `pip install -e ".[gui]"`',
+                file=sys.stderr,
+            )
+            return 1
+        return gui_main()
 
     phase = SUBCOMMANDS[args.command][1]
     print(

@@ -123,6 +123,33 @@ reescale-free upscale episode01.mkv -o episode01_48fps.mkv --engine realesrgan -
 reescale-free upscale episode01.mkv -o episode01_48fps.mkv --engine realesrgan --interpolation rife --temporal-tta
 ```
 
+## Desktop GUI
+
+Install the optional desktop dependencies and open the window:
+
+```powershell
+pip install -e ".[gui]"
+reescale-free gui
+```
+
+The GUI supports file selection/drop, Lanczos/Real-ESRGAN settings, live frame
+progress and previews, RIFE interpolation settings, and buttons to open the
+result or its containing folder.
+
+Build a Windows executable locally:
+
+```powershell
+pip install -e ".[gui,packaging]"
+pyinstaller reescale_free.spec
+.\dist\reescale-free.exe
+```
+
+The executable is a PySide6 launcher. FFmpeg/ffprobe must be installed; on
+Windows, the app also detects the standard Gyan FFmpeg WinGet installation when
+it is not on `PATH`. Other FFmpeg installations and optional Real-ESRGAN or RIFE
+binaries must be available on `PATH` or configured through their environment
+variables.
+
 `doctor`, `probe`, and both `upscale` engines are implemented. Lanczos remains
 the default and serves as the no-AI reference. Real-ESRGAN runs through
 `realesrgan-ncnn-vulkan`; provide its location with `--realesrgan-path` or the

@@ -91,6 +91,8 @@ Use cases orchestrating domain logic through ports.
   metric commands; preview mode adds source-range arguments to Lanczos encode.
 - `rife` (Phase 9): adapts RIFE NCNN Vulkan to the frame directory, optional
   temporal TTA, and 2x/3x/4x output frame rate.
+- `gui.py` (optional desktop phase): PySide6 composition root for local file
+  selection, worker-thread execution, progress/previews, and result download.
 - `planner` (later phases): turns `MediaInfo` + `JobSettings` into an
   immutable `Plan`, a list of steps with their exact commands, as data.
 - `executor` (Phase 6): runs a `Plan`, handling chunks, resume and progress.
