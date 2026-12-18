@@ -140,3 +140,44 @@ def test_frame_pipeline_preserves_rate_audio_subtitles_and_metadata(
         ),
     )
     assert json.loads(metadata)["format"]["tags"]["title"] == "Phase 5 integration source"
+
+    # Also verify multi-chunk streaming encode + lossless concat preserves exact frame count
+    chunked_output = tmp_path / "chunked.mkv"
+    upscale_realesrgan(
+        source,
+        chunked_output,
+        JobSettings(
+            target_height=120,
+            engine="realesrgan",
+            scale=2,
+            codec="libx264",
+            crf=28,
+            deinterlace="off",
+            chunk_size=5,
+        ),
+        reader=FFprobeAdapter(runner, ffprobe),
+        scan_detector=FFmpegIdetAdapter(runner, ffmpeg),
+        command_builder=FFmpegCommandBuilder(ffmpeg),
+        engine=_CopyEngine(),
+        runner=runner,
+    )
+    chunked_count = _run(
+        runner,
+        (
+            ffprobe,
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(chunked_output),
+        ),
+    )
+    assert int(chunked_count.strip()) == 10
+    chunked_info = FFprobeAdapter(runner, ffprobe).read(chunked_output)
+    assert sum(stream.kind is StreamKind.AUDIO for stream in chunked_info.streams) == 1
+    assert sum(stream.kind is StreamKind.SUBTITLE for stream in chunked_info.streams) == 1

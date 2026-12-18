@@ -61,6 +61,10 @@ class _FrameRunner:
                     frame_count = int(match.group(2)) - int(match.group(1))
             for frame_number in range(frame_count):
                 (pattern.parent / f"frame_{frame_number:08d}.png").write_bytes(b"input")
+        elif "-an" in command or "-f" in command:
+            target = Path(command[-1])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"mkv")
         return CommandResult(command, 0)
 
 
@@ -471,3 +475,28 @@ def test_final_chunk_accepts_fewer_frames_when_container_duration_rounds_up(
         runner=runner,
     )
     assert len(commands) == 1
+
+
+def test_24min_1440p_episode_disk_estimate_fits_under_10_gib() -> None:
+    from reescale_free.app.upscale import _estimated_storage_bytes
+
+    # 24 minutes at 24 fps = 34,560 frames, 1000 frames per chunk, 2560x1440 (2K).
+    needed_gib = _estimated_storage_bytes(1000, 34_560, 2560, 1440) / (1024**3)
+    assert needed_gib < 10.0
+
+
+def test_multi_chunk_pipeline_encodes_segments_and_concats_losslessly(tmp_path: Path) -> None:
+    source = tmp_path / "source.mkv"
+    source.touch()
+    output = tmp_path / "output.mkv"
+    runner = _FrameRunner()
+
+    commands = _call(source, output, runner, _CopyEngine(), chunk_size=10)
+
+    assert len(commands) == 1
+    concat_cmd = commands[0]
+    assert "-f" in concat_cmd and "concat" in concat_cmd
+    assert "-c" in concat_cmd and concat_cmd[concat_cmd.index("-c") + 1] == "copy"
+    # 3 chunks: each extracted + encoded = 6 calls, plus 1 final concat = 7 calls.
+    assert len(runner.calls) == 7
+    assert not (tmp_path / f".{output.name}.reescale_free").exists()

@@ -84,6 +84,26 @@ class EncodeCommandBuilder(Protocol):
         preview_seconds: float | None = None,
     ) -> tuple[str, ...]: ...
 
+    def build_encode_chunk(
+        self,
+        frame_pattern: Path,
+        segment_path: Path,
+        media_info: MediaInfo,
+        settings: JobSettings,
+        frame_rate: Fraction,
+    ) -> tuple[str, ...]: ...
+
+    def build_concat_chunks(
+        self,
+        concat_list: Path,
+        input_path: Path,
+        output_path: Path,
+        *,
+        force: bool,
+        preview_start: float = 0,
+        preview_seconds: float | None = None,
+    ) -> tuple[str, ...]: ...
+
 
 class LabImageBuilder(Protocol):
     """Builds FFmpeg commands to crop frames with nearest-neighbour zoom and stack columns."""
