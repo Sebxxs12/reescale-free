@@ -48,5 +48,5 @@ module = "PySide6.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "reescale_free.gui"
+module = ["reescale_free.gui", "reescale_free.gui.*"]
 disallow_subclassing_any = false

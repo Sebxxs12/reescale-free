@@ -1,18 +1,16 @@
-"""Desktop GUI for reescale_free."""
+"""Main application window for the reescale_free desktop GUI."""
 
 from __future__ import annotations
 
 import os
 import sys
 import tempfile
-from dataclasses import replace
 from pathlib import Path
 
 try:
-    from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
+    from PySide6.QtCore import Qt, QThread, QUrl
     from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QPixmap
     from PySide6.QtWidgets import (
-        QApplication,
         QComboBox,
         QFileDialog,
         QHBoxLayout,
@@ -31,137 +29,11 @@ except ImportError as exc:  # pragma: no cover - optional GUI dependency
         'PySide6 is required for the desktop GUI; install it with `pip install -e ".[gui]"`'
     ) from exc
 
-from .adapters.disk import DiskSpaceChecker as DiskSpaceCheckerAdapter
-from .adapters.ffmpeg import FFmpegCommandBuilder
-from .adapters.ffprobe import FFprobeAdapter
-from .adapters.idet import FFmpegIdetAdapter
-from .adapters.realesrgan import RealESRGANEngine
-from .adapters.rife import RIFEInterpolator
-from .adapters.runner import SubprocessRunner
-from .adapters.state_json import JSONStateStore
-from .adapters.tools import PathToolLocator
-from .app.engine import resolve_engine
-from .app.upscale import upscale_lanczos, upscale_realesrgan
-from .domain.models import SCALE_AUTO, JobSettings
-
-REALESRGAN_ENV = "REESCALE_REALESRGAN"
-RIFE_ENV = "REESCALE_RIFE"
-REALESRGAN_BINARY = "realesrgan-ncnn-vulkan"
-RIFE_BINARY = "rife-ncnn-vulkan"
-
-
-class UpscaleWorker(QObject):
-    started = Signal(str)
-    progress = Signal(int, str)
-    preview = Signal(str)
-    succeeded = Signal(str)
-    failed = Signal(str)
-
-    def __init__(
-        self,
-        source: Path,
-        output: Path,
-        settings: JobSettings,
-        *,
-        realesrgan_path: str | None,
-        rife_path: str | None,
-    ) -> None:
-        super().__init__()
-        self.source = source
-        self.output = output
-        self.settings = settings
-        self.realesrgan_path = realesrgan_path
-        self.rife_path = rife_path
-
-    def run(self) -> None:
-        try:
-            self.started.emit(f"Processing {self.source.name}")
-            runner = SubprocessRunner()
-            locator = PathToolLocator()
-            ffprobe = locator.which("ffprobe")
-            ffmpeg = locator.which("ffmpeg")
-            if ffprobe is None or ffmpeg is None:
-                raise RuntimeError("FFmpeg and ffprobe must be available on PATH")
-
-            reader = FFprobeAdapter(runner, ffprobe)
-            detector = FFmpegIdetAdapter(runner, ffmpeg)
-            builder = FFmpegCommandBuilder(ffmpeg)
-
-            choice = resolve_engine(
-                self.settings.engine,
-                locator,
-                binary_name=REALESRGAN_BINARY,
-                env_var=REALESRGAN_ENV,
-                explicit_path=self.realesrgan_path,
-                env_path=os.environ.get(REALESRGAN_ENV),
-            )
-            self.started.emit(choice.message)
-            self.settings = replace(self.settings, engine=choice.engine)
-
-            if choice.engine == "lanczos":
-                self.progress.emit(10, "Probing and encoding with Lanczos")
-                upscale_lanczos(
-                    self.source,
-                    self.output,
-                    self.settings,
-                    reader=reader,
-                    scan_detector=detector,
-                    command_builder=builder,
-                    runner=runner,
-                    force=True,
-                )
-                self.progress.emit(100, "Lanczos encode complete")
-            else:
-                realesrgan = choice.realesrgan_path
-                if realesrgan is None:
-                    raise RuntimeError(
-                        f"{REALESRGAN_BINARY} was not found; "
-                        f"set {REALESRGAN_ENV} or choose it in the GUI"
-                    )
-
-                interpolator = None
-                if self.settings.interpolation == "rife":
-                    rife = self.rife_path or os.environ.get(RIFE_ENV) or locator.which(RIFE_BINARY)
-                    if rife is None:
-                        raise RuntimeError(
-                            f"{RIFE_BINARY} was not found; set {RIFE_ENV} or choose it"
-                        )
-                    interpolator = RIFEInterpolator(runner, rife)
-
-                def report_progress(done: int, total: int) -> None:
-                    percent = max(1, min(99, round(done * 100 / total)))
-                    self.progress.emit(percent, f"{done}/{total} frames completed")
-                    frame = (
-                        self.output.parent
-                        / f".{self.output.name}.reescale_free"
-                        / "frames"
-                        / f"frame_{done - 1:08d}.{self.settings.frame_format}"
-                    )
-                    if frame.exists():
-                        self.preview.emit(str(frame))
-
-                upscale_realesrgan(
-                    self.source,
-                    self.output,
-                    self.settings,
-                    reader=reader,
-                    scan_detector=detector,
-                    command_builder=builder,
-                    engine=RealESRGANEngine(runner, realesrgan),
-                    runner=runner,
-                    force=True,
-                    resume=False,
-                    state_store=JSONStateStore(self.output.parent / ".reescale_state.json"),
-                    disk_checker=DiskSpaceCheckerAdapter(),
-                    progress=report_progress,
-                    interpolator=interpolator,
-                    log=self.started.emit,
-                )
-                self.progress.emit(100, "AI upscale complete")
-
-            self.succeeded.emit(str(self.output))
-        except Exception as exc:  # noqa: BLE001 - report all worker failures in the UI
-            self.failed.emit(str(exc))
+from ...adapters.runner import SubprocessRunner
+from ...adapters.tools import PathToolLocator
+from ...domain.models import SCALE_AUTO, JobSettings
+from ..theme import get_stylesheet
+from ..worker import UpscaleWorker
 
 
 class ReescaleMainWindow(QMainWindow):
@@ -284,62 +156,7 @@ class ReescaleMainWindow(QMainWindow):
         return label
 
     def _apply_theme(self) -> None:
-        self.setStyleSheet(
-            """
-            QMainWindow, QWidget {
-                background: #10131a;
-                color: #edf2f7;
-                font-family: "Segoe UI";
-            }
-            #title {
-                color: #75e6da;
-                font-size: 28px;
-                font-weight: 800;
-                letter-spacing: 3px;
-            }
-            #subtitle, #status { color: #9fb0c0; }
-            #controlLabel { color: #b8c7d9; }
-            #preview {
-                background: #171c26;
-                border: 1px solid #293243;
-                border-radius: 14px;
-                color: #6f8094;
-            }
-            QLineEdit, QComboBox, QSpinBox {
-                background: #1a202b;
-                border: 1px solid #303a4d;
-                border-radius: 8px;
-                padding: 8px;
-            }
-            QPushButton {
-                background: #252d3b;
-                border: 1px solid #3b4659;
-                border-radius: 8px;
-                padding: 9px 14px;
-            }
-            QPushButton:hover { background: #303a49; }
-            QPushButton:disabled { color: #667184; background: #181d26; }
-            #primary {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #5de0c0, stop:1 #6e8cff);
-                color: #10131a;
-                font-weight: 800;
-                border: none;
-            }
-            QProgressBar {
-                background: #1a202b;
-                border: 1px solid #303a4d;
-                border-radius: 7px;
-                text-align: center;
-                height: 22px;
-            }
-            QProgressBar::chunk {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #5de0c0, stop:1 #6e8cff);
-                border-radius: 6px;
-            }
-            """
-        )
+        self.setStyleSheet(get_stylesheet())
 
     def choose_source(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -525,14 +342,3 @@ def _open_path(path: Path) -> None:
         os.startfile(path)
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-
-
-def main() -> int:
-    app = QApplication.instance() or QApplication(sys.argv)
-    window = ReescaleMainWindow()
-    window.show()
-    return int(app.exec())
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
