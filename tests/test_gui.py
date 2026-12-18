@@ -9,7 +9,15 @@ import pytest
 
 from reescale_free.domain.models import JobSettings
 from reescale_free.gui.i18n import CATALOGUES, SUPPORTED_LANGUAGES, tr
-from reescale_free.gui.theme import get_stylesheet
+from reescale_free.gui.theme import (
+    DARK,
+    LIGHT,
+    THEMES,
+    build_qss,
+    contrast_ratio,
+    get_stylesheet,
+    resolve_theme_mode,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -85,3 +93,52 @@ def test_upscale_worker_initializes_offscreen(tmp_path: Path) -> None:
     )
     assert worker.source == tmp_path / "in.mp4"
     assert worker.output == tmp_path / "out.mkv"
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_theme_tokens_meet_wcag_aa_contrast(mode: str) -> None:
+    tokens = THEMES[mode]
+    assert contrast_ratio(tokens.text, tokens.bg) >= 4.5
+    assert contrast_ratio(tokens.text, tokens.surface) >= 4.5
+    assert contrast_ratio(tokens.text_muted, tokens.bg) >= 4.5
+    assert contrast_ratio(tokens.text_muted, tokens.surface) >= 4.5
+    assert contrast_ratio(tokens.accent_text, tokens.accent) >= 4.5
+
+
+def test_build_qss_uses_sakura_accent_and_focus_rings() -> None:
+    dark_qss = build_qss(DARK)
+    light_qss = build_qss(LIGHT)
+    assert DARK.accent in dark_qss
+    assert DARK.secondary in dark_qss
+    assert LIGHT.accent in light_qss
+    assert ":focus" in dark_qss
+    assert "Noto Sans JP" in dark_qss
+    assert resolve_theme_mode("dark") == "dark"
+    assert resolve_theme_mode("light") == "light"
+
+
+def test_all_svg_icons_load_non_null_offscreen() -> None:
+    _ensure_qapp()
+    from reescale_free.gui.icons import ICON_NAMES, app_icon, load_icon
+
+    for name in ICON_NAMES:
+        icon = load_icon(name, DARK.accent)
+        assert not icon.isNull(), f"icon {name!r} failed to load"
+    assert not app_icon(DARK.accent).isNull()
+
+
+def test_main_window_toggles_between_dark_and_light_themes() -> None:
+    _ensure_qapp()
+    from reescale_free.gui import ReescaleMainWindow
+
+    window = ReescaleMainWindow(theme_mode="dark")
+    try:
+        assert window.theme_mode == "dark"
+        assert DARK.bg in window.styleSheet()
+        window.toggle_theme()
+        assert window.theme_mode == "light"
+        assert LIGHT.bg in window.styleSheet()
+        window.toggle_theme()
+        assert window.theme_mode == "dark"
+    finally:
+        window.close()

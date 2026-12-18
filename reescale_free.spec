@@ -6,11 +6,15 @@ a = Analysis(
     ["gui_launcher.py"],
     pathex=["src"],
     binaries=[],
-    datas=[],
+    datas=[
+        ("src/reescale_free/gui/assets", "reescale_free/gui/assets"),
+    ],
     hiddenimports=[
         "PySide6",
+        "PySide6.QtSvg",
         "reescale_free.gui.app",
         "reescale_free.gui.i18n",
+        "reescale_free.gui.icons",
         "reescale_free.gui.theme",
         "reescale_free.gui.views.main_window",
         "reescale_free.gui.worker",

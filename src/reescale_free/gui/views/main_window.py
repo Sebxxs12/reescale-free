@@ -32,12 +32,13 @@ except ImportError as exc:  # pragma: no cover - optional GUI dependency
 from ...adapters.runner import SubprocessRunner
 from ...adapters.tools import PathToolLocator
 from ...domain.models import SCALE_AUTO, JobSettings
-from ..theme import get_stylesheet
+from ..icons import app_icon, load_icon
+from ..theme import build_qss, get_tokens, load_fonts, resolve_theme_mode
 from ..worker import UpscaleWorker
 
 
 class ReescaleMainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, *, theme_mode: str = "system") -> None:
         super().__init__()
         self.setWindowTitle("reescale_free")
         self.resize(1120, 720)
@@ -46,8 +47,10 @@ class ReescaleMainWindow(QMainWindow):
         self.output_path: Path | None = None
         self.worker_thread: QThread | None = None
         self.worker: UpscaleWorker | None = None
+        self.theme_mode = resolve_theme_mode(theme_mode)
+        load_fonts()
         self._build_ui()
-        self._apply_theme()
+        self.set_theme(self.theme_mode)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -55,21 +58,30 @@ class ReescaleMainWindow(QMainWindow):
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(12)
 
+        header = QHBoxLayout()
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
         title = QLabel("REESCALE FREE")
         title.setObjectName("title")
         subtitle = QLabel("Upscale, interpolate and export media")
         subtitle.setObjectName("subtitle")
-        root.addWidget(title)
-        root.addWidget(subtitle)
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+        header.addLayout(title_box, 1)
+        self.theme_button = QPushButton("Light")
+        self.theme_button.setToolTip("Toggle dark / light theme")
+        self.theme_button.clicked.connect(self.toggle_theme)
+        header.addWidget(self.theme_button)
+        root.addLayout(header)
 
         file_row = QHBoxLayout()
         self.source_edit = QLineEdit()
         self.source_edit.setPlaceholderText("Drop a video here or choose an input...")
         self.source_edit.setReadOnly(True)
-        source_button = QPushButton("Choose video")
-        source_button.clicked.connect(self.choose_source)
+        self.source_button = QPushButton("Choose video")
+        self.source_button.clicked.connect(self.choose_source)
         file_row.addWidget(self.source_edit, 1)
-        file_row.addWidget(source_button)
+        file_row.addWidget(self.source_button)
         root.addLayout(file_row)
 
         previews = QHBoxLayout()
@@ -156,7 +168,24 @@ class ReescaleMainWindow(QMainWindow):
         return label
 
     def _apply_theme(self) -> None:
-        self.setStyleSheet(get_stylesheet())
+        self.set_theme(self.theme_mode)
+
+    def set_theme(self, mode: str) -> None:
+        """Apply ``'dark'``, ``'light'`` or ``'system'`` tokens, QSS and themed icons."""
+        self.theme_mode = resolve_theme_mode(mode)
+        tokens = get_tokens(self.theme_mode)
+        self.setStyleSheet(build_qss(tokens))
+        self.setWindowIcon(app_icon(tokens.accent))
+        self.theme_button.setText("Light" if self.theme_mode == "dark" else "Dark")
+        self.theme_button.setIcon(
+            load_icon("sun" if self.theme_mode == "dark" else "moon", tokens.text)
+        )
+        self.source_button.setIcon(load_icon("upload", tokens.text))
+        self.run_button.setIcon(load_icon("play", tokens.accent_text))
+        self.open_folder_button.setIcon(load_icon("folder", tokens.text))
+
+    def toggle_theme(self) -> None:
+        self.set_theme("light" if self.theme_mode == "dark" else "dark")
 
     def choose_source(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
