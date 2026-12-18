@@ -434,3 +434,40 @@ def test_realesrgan_cli_dry_run_prints_three_commands(
     assert str(output) in printed
     assert len(printed.splitlines()) == 3
     assert len(runner.calls) == 2
+
+
+def test_final_chunk_accepts_fewer_frames_when_container_duration_rounds_up(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"video")
+
+    class _ShortFinalRunner(_FrameRunner):
+        def run(
+            self,
+            args: Sequence[str],
+            *,
+            timeout: float | None = None,
+        ) -> CommandResult:
+            command = tuple(args)
+            self.calls.append(command)
+            if "-fps_mode" in command:
+                pattern = Path(command[-1])
+                # Container duration estimated 24 frames, but the video stream has 23 frames.
+                for frame_number in range(23):
+                    (pattern.parent / f"frame_{frame_number:08d}.png").write_bytes(b"input")
+            return CommandResult(command, 0)
+
+    runner = _ShortFinalRunner()
+    engine = _CopyEngine(output_frames=24)
+    commands = upscale_realesrgan(
+        source,
+        tmp_path / "output.mkv",
+        JobSettings(target_height=1080, engine="realesrgan", scale=2),
+        reader=_Reader(),
+        scan_detector=_ScanDetector(),
+        command_builder=FFmpegCommandBuilder("ffmpeg"),
+        engine=engine,
+        runner=runner,
+    )
+    assert len(commands) == 1

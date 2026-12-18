@@ -274,7 +274,14 @@ def upscale_realesrgan(
         )
         _run_checked(runner, extraction_command, "FFmpeg frame extraction failed")
         input_files = _frame_files(chunk_input, settings.frame_format)
-        if len(input_files) != frame_count:
+        is_final_chunk = chunk_index == chunk_count - 1
+        if is_final_chunk and len(input_files) == 0 and start_frame > 0:
+            total_frames = start_frame * interpolation_scale
+            break
+        if is_final_chunk and 0 < len(input_files) < frame_count:
+            frame_count = len(input_files)
+            total_frames = (start_frame + frame_count) * interpolation_scale
+        elif len(input_files) != frame_count:
             raise UpscaleError(
                 f"FFmpeg extracted {len(input_files)} frames; expected {frame_count}"
             )
