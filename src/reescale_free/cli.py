@@ -22,11 +22,12 @@ from .adapters.disk import DiskSpaceChecker as DiskSpaceCheckerAdapter
 from .adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError
 from .adapters.ffprobe import FFprobeAdapter, FFprobeError
 from .adapters.idet import FFmpegIdetAdapter, ScanDetectionError
-from .adapters.realesrgan import RealESRGANEngine, RealESRGANError
+from .adapters.realesrgan import RealESRGANDiagnostics, RealESRGANEngine, RealESRGANError
 from .adapters.rife import RIFEError, RIFEInterpolator
 from .adapters.runner import SubprocessRunner
 from .adapters.state_json import JSONStateStore, StateStoreError
 from .adapters.tools import PathToolLocator
+from .adapters.userdata import engine_dir
 from .app.batch import (
     BatchError,
     batch_upscale,
@@ -90,6 +91,14 @@ def build_parser() -> argparse.ArgumentParser:
                 "--realesrgan-path",
                 metavar="PATH",
                 help=f"path to realesrgan-ncnn-vulkan (or set {REALESRGAN_ENV})",
+            )
+            command.add_argument(
+                "--gpu", type=int, default=0, help="GPU id for the AI smoke test (default: 0)"
+            )
+            command.add_argument(
+                "--no-gpu-test",
+                action="store_true",
+                help="skip the one-image Real-ESRGAN smoke test",
             )
         elif name == "probe":
             command.add_argument("file", type=Path, help="input media file")
@@ -284,11 +293,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     realesrgan = args.realesrgan_path or os.environ.get(REALESRGAN_ENV)
+    runner = SubprocessRunner()
     report = run_doctor(
-        SubprocessRunner(),
+        runner,
         PathToolLocator(),
         realesrgan_path=realesrgan,
         platform=sys.platform,
+        ai_diagnostics=RealESRGANDiagnostics(runner),
+        gpu_id=args.gpu,
+        smoke_test=not args.no_gpu_test,
+        data_dir=str(engine_dir(REALESRGAN_BINARY)),
     )
     print(format_report(report))
     return 0 if report.ok else 1

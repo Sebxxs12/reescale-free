@@ -12,7 +12,7 @@ import pytest
 from reescale_free.adapters.ffmpeg import FFmpegCommandBuilder
 from reescale_free.adapters.ffprobe import FFprobeAdapter
 from reescale_free.adapters.idet import FFmpegIdetAdapter
-from reescale_free.adapters.realesrgan import RealESRGANEngine
+from reescale_free.adapters.realesrgan import RealESRGANDiagnostics, RealESRGANEngine
 from reescale_free.adapters.runner import SubprocessRunner
 from reescale_free.adapters.tools import PathToolLocator
 from reescale_free.app.upscale import upscale_lanczos, upscale_realesrgan
@@ -142,3 +142,16 @@ def test_ten_frames_upscale_and_quality_metrics(
     print(f"Real-ESRGAN vs Lanczos: PSNR={psnr:.2f} dB, SSIM={ssim:.5f}")
     assert psnr > 0
     assert 0 <= ssim <= 1
+
+
+def test_doctor_gpu_smoke_test_upscales_64x64_to_128x128() -> None:
+    locator = PathToolLocator()
+    realesrgan = locator.which(os.environ.get("REESCALE_REALESRGAN") or "realesrgan-ncnn-vulkan")
+    if realesrgan is None:
+        pytest.skip("realesrgan-ncnn-vulkan is not installed")
+
+    result = RealESRGANDiagnostics(SubprocessRunner()).smoke_test(
+        realesrgan, gpu_id=0, timeout=120.0
+    )
+    assert result.ok, result.error
+    assert result.output_size == (128, 128)

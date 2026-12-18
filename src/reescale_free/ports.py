@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .domain.models import CommandResult, JobSettings, MediaInfo, ScanType
+from .domain.tooling import SmokeTestResult
 
 
 class CommandRunner(Protocol):
@@ -114,3 +115,15 @@ class DiskSpaceChecker(Protocol):
     """Reports free filesystem capacity for temporary-frame storage."""
 
     def free_bytes(self, directory: Path) -> int: ...
+
+
+class AIEngineDiagnostics(Protocol):
+    """Proves that an installed AI upscaler can really run on this machine."""
+
+    def missing_model_files(self, executable: str, files: Sequence[str]) -> tuple[str, ...]:
+        """Names from ``files`` that are absent from the ``models/`` folder of ``executable``."""
+        ...
+
+    def smoke_test(self, executable: str, *, gpu_id: int, timeout: float) -> SmokeTestResult:
+        """Upscale a tiny generated image and report time, output size and GPU devices."""
+        ...
