@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
 
 from ..domain.aspect import target_dimensions
 from ..domain.filters import choose_filter_chain
+from ..domain.lab import CropRegion
 from ..domain.models import JobSettings, MediaInfo
 
 SUPPORTED_VIDEO_CODECS = frozenset({"libx264", "libx265"})
@@ -94,10 +96,13 @@ class FFmpegCommandBuilder:
         *,
         start_frame: int = 0,
         frame_count: int | None = None,
+        preview_start: float = 0,
     ) -> tuple[str, ...]:
         if settings.frame_format not in SUPPORTED_FRAME_FORMATS:
             supported = ", ".join(sorted(SUPPORTED_FRAME_FORMATS))
             raise FFmpegCommandError(f"frame format must be one of: {supported}")
+        if preview_start < 0:
+            raise FFmpegCommandError("preview start must be zero or greater")
         filters = list(self._preprocessing_filters(media_info, settings))
         if start_frame < 0:
             raise FFmpegCommandError("start frame must be zero or greater")
@@ -111,11 +116,10 @@ class FFmpegCommandBuilder:
             "-hide_banner",
             "-nostdin",
             "-y",
-            "-i",
-            str(input_path),
-            "-map",
-            "0:v:0",
         ]
+        if preview_start > 0:
+            args.extend(("-ss", f"{preview_start:g}"))
+        args.extend(("-i", str(input_path), "-map", "0:v:0"))
         if filters:
             args.extend(("-vf", ",".join(filters)))
         args.extend(("-fps_mode", "passthrough", "-start_number", "0"))
@@ -134,11 +138,17 @@ class FFmpegCommandBuilder:
         frame_rate: Fraction,
         *,
         force: bool,
+        preview_start: float = 0,
+        preview_seconds: float | None = None,
     ) -> tuple[str, ...]:
         if frame_rate <= 0:
             raise FFmpegCommandError("frame rate must be positive")
+        if preview_start < 0:
+            raise FFmpegCommandError("preview start must be zero or greater")
+        if preview_seconds is not None and preview_seconds <= 0:
+            raise FFmpegCommandError("preview duration must be greater than zero")
         width, height = self._encode_dimensions(media_info, settings)
-        return (
+        command: list[str] = [
             self._executable,
             "-hide_banner",
             "-nostdin",
@@ -149,32 +159,43 @@ class FFmpegCommandBuilder:
             "0",
             "-i",
             str(frame_pattern),
-            "-i",
-            str(input_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a?",
-            "-map",
-            "1:s?",
-            "-map_metadata",
-            "1",
-            "-map_chapters",
-            "1",
-            "-vf",
-            f"scale={width}:{height}:flags=lanczos,setsar=1",
-            "-c:v",
-            settings.codec,
-            "-pix_fmt",
-            "yuv420p10le",
-            "-crf",
-            str(settings.crf),
-            "-c:a",
-            "copy",
-            "-c:s",
-            "copy",
-            str(output_path),
+        ]
+        if preview_start > 0:
+            command.extend(("-ss", f"{preview_start:g}"))
+        if preview_seconds is not None:
+            command.extend(("-t", f"{preview_seconds:g}"))
+        command.extend(
+            (
+                "-i",
+                str(input_path),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a?",
+                "-map",
+                "1:s?",
+                "-map_metadata",
+                "1",
+                "-map_chapters",
+                "1",
+                "-vf",
+                f"scale={width}:{height}:flags=lanczos,setsar=1",
+                "-c:v",
+                settings.codec,
+                "-pix_fmt",
+                "yuv420p10le",
+                "-crf",
+                str(settings.crf),
+                "-c:a",
+                "copy",
+                "-c:s",
+                "copy",
+            )
         )
+        if preview_start > 0 or preview_seconds is not None:
+            command.append("-shortest")
+        command.append(str(output_path))
+        return tuple(command)
 
     @staticmethod
     def _encode_dimensions(media_info: MediaInfo, settings: JobSettings) -> tuple[int, int]:
@@ -203,3 +224,87 @@ class FFmpegCommandBuilder:
             )
         except ValueError as exc:
             raise FFmpegCommandError(str(exc)) from exc
+
+
+class FFmpegLabImageBuilder:
+    """Build FFmpeg commands for zoomed nearest-neighbour crops and labelled contact sheets."""
+
+    def __init__(self, executable: str) -> None:
+        self._executable = executable
+
+    def build_extract_crop(
+        self,
+        video_path: Path,
+        timestamp: float,
+        crop: CropRegion,
+        out_size: tuple[int, int],
+        output_png: Path,
+    ) -> tuple[str, ...]:
+        if timestamp < 0:
+            raise FFmpegCommandError("timestamp must be zero or greater")
+        out_w, out_h = out_size
+        if out_w < 2 or out_h < 2:
+            raise FFmpegCommandError("output panel dimensions must be at least 2x2")
+        vf = f"{crop.as_ffmpeg_filter()},scale={out_w}:{out_h}:flags=neighbor,setsar=1"
+        command: list[str] = [
+            self._executable,
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+        ]
+        if timestamp > 0:
+            command.extend(("-ss", f"{timestamp:g}"))
+        command.extend(
+            (
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                vf,
+                str(output_png),
+            )
+        )
+        return tuple(command)
+
+    def build_compose_comparison(
+        self,
+        columns: Sequence[tuple[Path, Path]],
+        output_png: Path,
+    ) -> tuple[str, ...]:
+        if not columns:
+            raise FFmpegCommandError("at least one column is required to compose comparison.png")
+        command: list[str] = [
+            self._executable,
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+        ]
+        filter_parts: list[str] = []
+        col_labels: list[str] = []
+        for idx, (label_png, panel_png) in enumerate(columns):
+            command.extend(("-i", str(label_png), "-i", str(panel_png)))
+            in_label = idx * 2
+            in_panel = idx * 2 + 1
+            col_tag = f"col{idx}"
+            filter_parts.append(f"[{in_label}:v][{in_panel}:v]vstack=inputs=2[{col_tag}]")
+            col_labels.append(f"[{col_tag}]")
+        if len(columns) == 1:
+            filter_complex = filter_parts[0]
+            map_tag = "[col0]"
+        else:
+            filter_parts.append(f"{''.join(col_labels)}hstack=inputs={len(columns)}[out]")
+            filter_complex = ";".join(filter_parts)
+            map_tag = "[out]"
+        command.extend(
+            (
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                map_tag,
+                "-frames:v",
+                "1",
+                str(output_png),
+            )
+        )
+        return tuple(command)

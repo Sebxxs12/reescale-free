@@ -10,6 +10,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Protocol
 
+from .domain.lab import CropRegion
 from .domain.models import CommandResult, JobSettings, MediaInfo, ScanType
 from .domain.tooling import SmokeTestResult
 
@@ -66,6 +67,7 @@ class EncodeCommandBuilder(Protocol):
         *,
         start_frame: int = 0,
         frame_count: int | None = None,
+        preview_start: float = 0,
     ) -> tuple[str, ...]: ...
 
     def build_from_frames(
@@ -78,6 +80,27 @@ class EncodeCommandBuilder(Protocol):
         frame_rate: Fraction,
         *,
         force: bool,
+        preview_start: float = 0,
+        preview_seconds: float | None = None,
+    ) -> tuple[str, ...]: ...
+
+
+class LabImageBuilder(Protocol):
+    """Builds FFmpeg commands to crop frames with nearest-neighbour zoom and stack columns."""
+
+    def build_extract_crop(
+        self,
+        video_path: Path,
+        timestamp: float,
+        crop: CropRegion,
+        out_size: tuple[int, int],
+        output_png: Path,
+    ) -> tuple[str, ...]: ...
+
+    def build_compose_comparison(
+        self,
+        columns: Sequence[tuple[Path, Path]],
+        output_png: Path,
     ) -> tuple[str, ...]: ...
 
 
