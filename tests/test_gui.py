@@ -69,7 +69,7 @@ def test_main_window_instantiates_offscreen() -> None:
     _ensure_qapp()
     from reescale_free.gui import ReescaleMainWindow
 
-    window = ReescaleMainWindow()
+    window = ReescaleMainWindow(check_engine=False, persist=False)
     try:
         assert window.windowTitle() == "reescale_free"
         assert window.engine.currentText() == "auto"
@@ -132,7 +132,7 @@ def test_main_window_toggles_between_dark_and_light_themes() -> None:
     _ensure_qapp()
     from reescale_free.gui import ReescaleMainWindow
 
-    window = ReescaleMainWindow(theme_mode="dark")
+    window = ReescaleMainWindow(theme_mode="dark", check_engine=False, persist=False)
     try:
         assert window.theme_mode == "dark"
         assert DARK.bg in window.styleSheet()
@@ -225,3 +225,33 @@ def test_u4_split_compare_widget_zoom_and_nearest_neighbour() -> None:
         assert viewer.canvas.split_ratio == 0.5
     finally:
         viewer.close()
+
+
+def test_u5_u6_u7_language_toggle_mascot_and_queue(tmp_path: Path) -> None:
+    _ensure_qapp()
+    from reescale_free.gui import ReescaleMainWindow
+
+    window = ReescaleMainWindow(theme_mode="dark", lang="en", check_engine=False, persist=False)
+    try:
+        assert not window.mascot_label.pixmap().isNull()
+        assert "待機中" in window.status.text()
+
+        window.toggle_language()
+        assert window.lang == "es"
+        assert window.run_button.text() == "Reescalar"
+        assert window.drop_headline.text() == "Arrastra un episodio aquí"
+
+        f1 = tmp_path / "ep01.mp4"
+        f2 = tmp_path / "ep02.mp4"
+        f1.write_bytes(b"a")
+        f2.write_bytes(b"b")
+        window.add_to_queue([f1, f2])
+        assert len(window.queue_paths) == 2
+        assert not window.queue_panel.isHidden()
+
+        window.queue_list.setCurrentRow(1)
+        window.remove_selected_queue_item()
+        assert len(window.queue_paths) == 1
+        assert window.queue_panel.isHidden()
+    finally:
+        window.close()

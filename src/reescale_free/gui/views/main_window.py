@@ -8,8 +8,8 @@ import tempfile
 from pathlib import Path
 
 try:
-    from PySide6.QtCore import Qt, QThread, QUrl
-    from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QPixmap
+    from PySide6.QtCore import QSettings, Qt, QThread, QUrl
+    from PySide6.QtGui import QCloseEvent, QDesktopServices, QDragEnterEvent, QDropEvent, QPixmap
     from PySide6.QtWidgets import (
         QButtonGroup,
         QCheckBox,
@@ -21,6 +21,7 @@ try:
         QHBoxLayout,
         QLabel,
         QLineEdit,
+        QListWidget,
         QMainWindow,
         QMessageBox,
         QProgressBar,
@@ -39,7 +40,8 @@ from ...adapters.ffprobe import FFprobeAdapter, FFprobeError
 from ...adapters.runner import SubprocessRunner
 from ...adapters.tools import PathToolLocator
 from ...domain.models import SCALE_AUTO, JobSettings, MediaInfo
-from ..icons import app_icon, load_icon
+from ..i18n import tr
+from ..icons import app_icon, load_icon, load_pixmap
 from ..presets import (
     PRESETS_BY_KEY,
     TARGET_RESOLUTIONS,
@@ -53,7 +55,14 @@ from ..worker import PreviewFrameWorker, UpscaleWorker, detect_engine_status
 
 
 class ReescaleMainWindow(QMainWindow):
-    def __init__(self, *, theme_mode: str = "system", check_engine: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        theme_mode: str = "system",
+        lang: str = "en",
+        check_engine: bool = True,
+        persist: bool = True,
+    ) -> None:
         super().__init__()
         self.setWindowTitle("reescale_free")
         self.resize(1040, 720)
@@ -65,12 +74,20 @@ class ReescaleMainWindow(QMainWindow):
         self.worker: UpscaleWorker | None = None
         self.preview_thread: QThread | None = None
         self.preview_worker: PreviewFrameWorker | None = None
+        self.queue_paths: list[Path] = []
+        self._queue_index: int = -1
+        self._last_folder: str = ""
+        self._persist = persist
+        self.lang = lang
         self.theme_mode = resolve_theme_mode(theme_mode)
         self.active_preset = "clean"
         self._doctor_report = ""
         load_fonts()
         self._build_ui()
         self.select_preset("clean")
+        if self._persist:
+            self._load_settings()
+        self.set_language(self.lang)
         self.set_theme(self.theme_mode)
         if check_engine:
             self.refresh_engine_badge(run_smoke=False)
@@ -85,13 +102,18 @@ class ReescaleMainWindow(QMainWindow):
         header = QHBoxLayout()
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
-        title = QLabel("reescale_free")
-        title.setObjectName("title")
-        subtitle = QLabel("Anime AI upscaler · FFmpeg + Real-ESRGAN")
-        subtitle.setObjectName("subtitle")
-        title_box.addWidget(title)
-        title_box.addWidget(subtitle)
+        self.title_label = QLabel("reescale_free")
+        self.title_label.setObjectName("title")
+        self.subtitle_label = QLabel("Anime AI upscaler · FFmpeg + Real-ESRGAN")
+        self.subtitle_label.setObjectName("subtitle")
+        title_box.addWidget(self.title_label)
+        title_box.addWidget(self.subtitle_label)
         header.addLayout(title_box, 1)
+
+        self.lang_button = QPushButton("ES")
+        self.lang_button.setToolTip("Switch language (English / Español)")
+        self.lang_button.clicked.connect(self.toggle_language)
+        header.addWidget(self.lang_button)
 
         self.theme_button = QPushButton("Light")
         self.theme_button.setToolTip("Toggle dark / light theme")
@@ -105,9 +127,13 @@ class ReescaleMainWindow(QMainWindow):
         drop_page = QFrame()
         drop_page.setObjectName("dropZone")
         drop_layout = QVBoxLayout(drop_page)
-        drop_layout.setContentsMargins(24, 36, 24, 36)
-        drop_layout.setSpacing(12)
+        drop_layout.setContentsMargins(24, 28, 24, 28)
+        drop_layout.setSpacing(10)
         drop_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.mascot_label = QLabel()
+        self.mascot_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        drop_layout.addWidget(self.mascot_label)
 
         self.drop_headline = QLabel("Drop an episode here")
         self.drop_headline.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -167,6 +193,29 @@ class ReescaleMainWindow(QMainWindow):
         self.split_viewer = SplitCompareWidget()
         loaded_layout.addWidget(self.split_viewer, 1)
 
+        # Queue panel (shown when 2+ files are dropped/queued)
+        self.queue_panel = QFrame()
+        self.queue_panel.setObjectName("card")
+        self.queue_panel.setVisible(False)
+        q_layout = QVBoxLayout(self.queue_panel)
+        q_layout.setContentsMargins(10, 8, 10, 8)
+        q_layout.setSpacing(6)
+        q_header = QHBoxLayout()
+        self.queue_label = self._control_label("Queue")
+        self.queue_remove_button = QPushButton("Remove")
+        self.queue_remove_button.clicked.connect(self.remove_selected_queue_item)
+        self.queue_clear_button = QPushButton("Clear")
+        self.queue_clear_button.clicked.connect(self.clear_queue)
+        q_header.addWidget(self.queue_label)
+        q_header.addStretch()
+        q_header.addWidget(self.queue_remove_button)
+        q_header.addWidget(self.queue_clear_button)
+        q_layout.addLayout(q_header)
+        self.queue_list = QListWidget()
+        self.queue_list.setMaximumHeight(96)
+        q_layout.addWidget(self.queue_list)
+        loaded_layout.addWidget(self.queue_panel)
+
         # Compatibility labels (hidden, updated alongside split_viewer)
         self.source_preview = QLabel("Original")
         self.result_preview = QLabel("Result")
@@ -186,7 +235,8 @@ class ReescaleMainWindow(QMainWindow):
 
         preset_box = QVBoxLayout()
         preset_box.setSpacing(6)
-        preset_box.addWidget(self._control_label("Preset"))
+        self.preset_heading = self._control_label("Preset")
+        preset_box.addWidget(self.preset_heading)
         preset_row = QHBoxLayout()
         preset_row.setSpacing(8)
         self.preset_group = QButtonGroup(self)
@@ -204,7 +254,8 @@ class ReescaleMainWindow(QMainWindow):
 
         res_box = QVBoxLayout()
         res_box.setSpacing(6)
-        res_box.addWidget(self._control_label("Target resolution"))
+        self.target_heading = self._control_label("Target resolution")
+        res_box.addWidget(self.target_heading)
         res_row = QHBoxLayout()
         res_row.setSpacing(6)
         self.resolution_group = QButtonGroup(self)
@@ -414,20 +465,110 @@ class ReescaleMainWindow(QMainWindow):
         self.advanced_toggle.setIcon(load_icon("sliders", tokens.text))
         self.run_button.setIcon(load_icon("play", tokens.accent_text))
         self.open_folder_button.setIcon(load_icon("folder", tokens.text))
+        self.mascot_label.setPixmap(load_pixmap("mascot", tokens.accent, size=88))
         self.split_viewer.set_accent(tokens.accent)
 
     def toggle_theme(self) -> None:
         self.set_theme("light" if self.theme_mode == "dark" else "dark")
 
+    def set_language(self, lang: str) -> None:
+        self.lang = "es" if lang == "es" else "en"
+        self.lang_button.setText("EN" if self.lang == "es" else "ES")
+        self.subtitle_label.setText(tr("app.subtitle", self.lang))
+        self.drop_headline.setText(tr("drop.headline", self.lang))
+        self.drop_hint.setText(tr("drop.hint", self.lang))
+        self.source_button.setText(tr("input.choose", self.lang))
+        self.change_source_button.setText(tr("input.change", self.lang))
+        self.preview_frame_button.setText(tr("preview.frame", self.lang))
+        self.preset_heading.setText(tr("preset.label", self.lang))
+        self.target_heading.setText(tr("target.label", self.lang))
+        self.advanced_toggle.setText(tr("advanced.toggle", self.lang))
+        self.queue_label.setText(tr("queue.label", self.lang))
+        self.queue_remove_button.setText(tr("queue.remove", self.lang))
+        self.queue_clear_button.setText(tr("queue.clear", self.lang))
+        self.fix_button.setText(tr("action.check_fix", self.lang))
+        self.open_output_button.setText(tr("action.open_result", self.lang))
+        self.open_folder_button.setText(tr("action.open_folder", self.lang))
+        self.run_button.setText(tr("action.upscale", self.lang))
+        for preset in UI_PRESETS:
+            label = preset.label_es if self.lang == "es" else preset.label_en
+            self.preset_buttons[preset.key].setText(label)
+        if self.media_info is not None:
+            self.verdict_chip.setText(source_verdict(self.media_info, lang=self.lang))
+        if self.worker_thread is None or not self.worker_thread.isRunning():
+            self.status.setText(tr("status.ready", self.lang))
+
+    def toggle_language(self) -> None:
+        self.set_language("es" if self.lang == "en" else "en")
+
+    def add_to_queue(self, paths: list[Path]) -> None:
+        valid = [p for p in paths if p.is_file()]
+        if not valid:
+            return
+        for path in valid:
+            if path not in self.queue_paths:
+                self.queue_paths.append(path)
+                self.queue_list.addItem(f"[pending] {path.name}")
+        self.queue_panel.setVisible(len(self.queue_paths) > 1)
+        if self.source_path is None:
+            self.set_source(valid[0])
+
+    def remove_selected_queue_item(self) -> None:
+        row = self.queue_list.currentRow()
+        if 0 <= row < len(self.queue_paths):
+            self.queue_paths.pop(row)
+            self.queue_list.takeItem(row)
+            self.queue_panel.setVisible(len(self.queue_paths) > 1)
+
+    def clear_queue(self) -> None:
+        self.queue_paths.clear()
+        self.queue_list.clear()
+        self._queue_index = -1
+        self.queue_panel.setVisible(False)
+
+    def _load_settings(self) -> None:
+        qs = QSettings("reescale_free", "desktop")
+        lang = qs.value("lang")
+        if isinstance(lang, str) and lang in {"en", "es"}:
+            self.lang = lang
+        theme = qs.value("theme")
+        if isinstance(theme, str) and theme in {"dark", "light"}:
+            self.theme_mode = theme
+        preset = qs.value("preset")
+        if isinstance(preset, str) and preset in PRESETS_BY_KEY:
+            self.select_preset(preset)
+        target = qs.value("target_height")
+        if isinstance(target, int) and 240 <= target <= 4320:
+            self.set_target_height(target)
+        last_folder = qs.value("last_folder")
+        if isinstance(last_folder, str):
+            self._last_folder = last_folder
+
+    def _save_settings(self) -> None:
+        if not self._persist:
+            return
+        qs = QSettings("reescale_free", "desktop")
+        qs.setValue("lang", self.lang)
+        qs.setValue("theme", self.theme_mode)
+        qs.setValue("preset", self.active_preset)
+        qs.setValue("target_height", self.target.value())
+        qs.setValue("last_folder", self._last_folder)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._save_settings()
+        super().closeEvent(event)
+
     def choose_source(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Choose source video",
-            "",
+            tr("input.choose", self.lang),
+            self._last_folder,
             "Video files (*.mkv *.mp4 *.mov *.avi *.webm *.mxf);;All files (*.*)",
         )
         if path:
-            self.set_source(Path(path))
+            selected = Path(path)
+            self._last_folder = str(selected.parent)
+            self.set_source(selected)
 
     def set_source(self, path: Path) -> None:
         self.source_path = path
@@ -646,10 +787,14 @@ class ReescaleMainWindow(QMainWindow):
         if mime is None:
             return
         urls = mime.urls()
-        if urls:
-            path = Path(urls[0].toLocalFile())
-            if path.is_file():
-                self.set_source(path)
+        paths = [Path(url.toLocalFile()) for url in urls if Path(url.toLocalFile()).is_file()]
+        if not paths:
+            return
+        self._last_folder = str(paths[0].parent)
+        if len(paths) > 1 or self.queue_paths:
+            self.add_to_queue(paths)
+        else:
+            self.set_source(paths[0])
 
 
 def _open_path(path: Path) -> None:
