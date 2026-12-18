@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from ..domain.filters import COLOR_MATRIX_MODES, normalize_denoise
 from ..domain.models import ENGINE_AUTO, SCALE_AUTO, JobSettings
 
 try:
@@ -39,6 +40,18 @@ DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
         "crf": 18,
         "deinterlace": "off",
         "denoise": False,
+        "deband": False,
+    },
+    "web-anime-compressed": {
+        "target_height": 1080,
+        "engine": "auto",
+        "model": "realesr-animevideov3",
+        "scale": 0,
+        "codec": "libx265",
+        "crf": 19,
+        "deinterlace": "off",
+        "denoise": "medium",
+        "deband": True,
     },
     "fast": {
         "target_height": 720,
@@ -90,6 +103,7 @@ def resolve_settings(
         "crf": 20,
         "deinterlace": "auto",
         "denoise": False,
+        "deband": False,
         "gpu_id": 0,
         "tile_size": 0,
         "frame_format": "png",
@@ -149,6 +163,12 @@ def _validate_settings(settings: JobSettings) -> JobSettings:
         raise ConfigError("crf must be between 0 and 51")
     if settings.deinterlace not in {"auto", "off", "force"}:
         raise ConfigError("deinterlace must be auto, off, or force")
+    try:
+        normalize_denoise(settings.denoise)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    if settings.color_matrix not in COLOR_MATRIX_MODES:
+        raise ConfigError("color_matrix must be auto, bt601, or bt709")
     if settings.gpu_id < 0:
         raise ConfigError("gpu_id must be zero or greater")
     if settings.tile_size < 0:

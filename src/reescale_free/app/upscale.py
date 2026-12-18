@@ -10,8 +10,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..domain.aspect import auto_model_scale, target_dimensions
-from ..domain.filters import choose_filter_chain, processed_frame_rate
-from ..domain.models import SCALE_AUTO, JobSettings
+from ..domain.filters import choose_filter_chain, processed_frame_rate, resolve_denoise_level
+from ..domain.models import SCALE_AUTO, JobSettings, MediaInfo
 from ..ports import (
     CommandRunner,
     DiskSpaceChecker,
@@ -42,12 +42,15 @@ def upscale_lanczos(
     dry_run: bool = False,
     preview_start: float = 0,
     preview_seconds: float | None = None,
+    log: Callable[[str], None] | None = None,
 ) -> tuple[str, ...]:
     """Probe, build and optionally run a single-file Lanczos encode."""
     if settings.engine != "lanczos":
         raise UpscaleError("Phase 3 supports only the lanczos engine")
     _validate_output(input_path, output_path, force=force)
     media_info = probe_media(input_path, reader, scan_detector)
+    settings = _resolve_prefilter(settings, media_info, log=log)
+    settings = _resolve_prefilter(settings, media_info, log=log)
     command = command_builder.build(
         input_path,
         output_path,
@@ -85,12 +88,19 @@ def upscale_realesrgan(
     progress: Callable[[int, int], None] | None = None,
     interpolator: FrameInterpolator | None = None,
     log: Callable[[str], None] | None = None,
+    preview_start: float = 0,
+    preview_seconds: float | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     """Extract, upscale, fit and encode a video using Real-ESRGAN."""
     if settings.engine != "realesrgan":
         raise UpscaleError("the Real-ESRGAN pipeline requires the realesrgan engine")
+    if preview_start < 0:
+        raise UpscaleError("preview start must be zero or greater")
+    if preview_seconds is not None and preview_seconds <= 0:
+        raise UpscaleError("preview duration must be greater than zero")
     _validate_output(input_path, output_path, force=force)
     media_info = probe_media(input_path, reader, scan_detector)
+    settings = _resolve_prefilter(settings, media_info, log=log)
 
     if settings.scale == SCALE_AUTO:
         # Only the animevideov3 model has x2/x3/x4 variants; the x4plus family is x4 only.
@@ -120,10 +130,20 @@ def upscale_realesrgan(
             raise UpscaleError("interpolation must be off or rife")
         if settings.interpolation == "rife" and interpolation_scale not in {2, 3, 4}:
             raise UpscaleError("interpolation scale must be 2, 3, or 4")
-        frame_rate = frame_rate * interpolation_scale
-        base_total_frames = math.ceil(
-            media_info.duration_s * float(processed_frame_rate(media_info.fps, filters))
-        )
+        processed_rate = processed_frame_rate(media_info.fps, filters)
+        frame_rate = processed_rate * interpolation_scale
+        if preview_start > 0 or preview_seconds is not None:
+            remaining = max(0.0, media_info.duration_s - preview_start)
+            effective_duration = (
+                min(remaining, preview_seconds) if preview_seconds is not None else remaining
+            )
+            base_total_frames = (
+                max(1, math.floor(effective_duration * float(processed_rate)))
+                if effective_duration > 0
+                else 0
+            )
+        else:
+            base_total_frames = math.ceil(media_info.duration_s * float(processed_rate))
         total_frames = base_total_frames * interpolation_scale
         width, height = target_dimensions(
             media_info.width,
@@ -152,6 +172,7 @@ def upscale_realesrgan(
             settings,
             start_frame=0,
             frame_count=min(settings.chunk_size, total_frames),
+            preview_start=preview_start,
         )
         completed_pattern = workspace / "frames" / f"frame_%08d.{settings.frame_format}"
         encode_command = command_builder.build_from_frames(
@@ -162,6 +183,8 @@ def upscale_realesrgan(
             settings,
             frame_rate,
             force=force,
+            preview_start=preview_start,
+            preview_seconds=preview_seconds,
         )
         upscale_command = engine.build_command(chunk_input, chunk_output, settings)
         if settings.interpolation == "rife":
@@ -247,6 +270,7 @@ def upscale_realesrgan(
             settings,
             start_frame=start_frame,
             frame_count=frame_count,
+            preview_start=preview_start,
         )
         _run_checked(runner, extraction_command, "FFmpeg frame extraction failed")
         input_files = _frame_files(chunk_input, settings.frame_format)
@@ -324,6 +348,8 @@ def upscale_realesrgan(
         settings,
         frame_rate,
         force=force,
+        preview_start=preview_start,
+        preview_seconds=preview_seconds,
     )
     _run_checked(runner, encode_command, "FFmpeg encode failed")
     _clear_directory(workspace)
@@ -475,6 +501,27 @@ def _validate_output(input_path: Path, output_path: Path, *, force: bool) -> Non
                 raise UpscaleError(f"could not verify output file identity: {exc}") from exc
         if not force:
             raise UpscaleError(f"output already exists: {output_path} (use --force to replace it)")
+
+
+def _resolve_prefilter(
+    settings: JobSettings,
+    media_info: MediaInfo,
+    *,
+    log: Callable[[str], None] | None = None,
+) -> JobSettings:
+    try:
+        level, auto_deband, note = resolve_denoise_level(
+            settings.denoise,
+            height=media_info.height,
+            bitrate_kbps=media_info.bitrate_kbps,
+        )
+    except ValueError as exc:
+        raise UpscaleError(str(exc)) from exc
+    if note is not None and log is not None:
+        log(note)
+    if level != settings.denoise or (auto_deband and not settings.deband):
+        return replace(settings, denoise=level, deband=settings.deband or auto_deband)
+    return settings
 
 
 def _first_line(text: str) -> str:

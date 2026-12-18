@@ -61,6 +61,10 @@ class MediaInfo:
     streams: tuple[StreamInfo, ...] = field(default_factory=tuple)
     field_order: str = "unknown"
     dar: tuple[int, int] = (1, 1)
+    bitrate_kbps: int | None = None
+    color_space: str = "unknown"
+    color_primaries: str = "unknown"
+    color_transfer: str = "unknown"
 
 
 # Sentinels for "decide after looking at the input".
@@ -79,7 +83,9 @@ class JobSettings:
     codec: str = "libx265"
     crf: int = 20
     deinterlace: str = "auto"
-    denoise: bool = False
+    denoise: bool | str = False
+    deband: bool = False
+    color_matrix: str = "auto"
     gpu_id: int = 0
     tile_size: int = 0
     frame_format: str = "png"

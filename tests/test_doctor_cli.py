@@ -42,11 +42,22 @@ def test_doctor_on_real_ffmpeg(capsys: pytest.CaptureFixture[str]) -> None:
 
 @pytest.mark.integration
 def test_doctor_reads_realesrgan_path_from_environment(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import sys
+    from reescale_free.domain.tooling import REQUIRED_MODEL_FILES
 
-    monkeypatch.setenv(REALESRGAN_ENV, sys.executable)  # any real executable file
-    assert main(["doctor"]) == 0
-    line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("realesrgan"))
-    assert "OK" in line
+    fake_bin = tmp_path / "realesrgan-ncnn-vulkan.exe"
+    fake_bin.write_bytes(b"")
+    fake_bin.chmod(0o755)
+    models = tmp_path / "models"
+    models.mkdir()
+    for name in REQUIRED_MODEL_FILES:
+        (models / name).write_bytes(b"x")
+
+    monkeypatch.setenv(REALESRGAN_ENV, str(fake_bin))
+    assert main(["doctor", "--no-gpu-test"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    realesrgan_line = next(ln for ln in lines if ln.startswith("realesrgan "))
+    models_line = next(ln for ln in lines if ln.startswith("realesrgan models"))
+    assert "OK" in realesrgan_line
+    assert "OK" in models_line

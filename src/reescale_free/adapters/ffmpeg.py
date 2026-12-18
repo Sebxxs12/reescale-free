@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from fractions import Fraction
 from pathlib import Path
 
 from ..domain.aspect import target_dimensions
-from ..domain.filters import choose_filter_chain
+from ..domain.filters import choose_filter_chain, deband_filter, resolve_in_color_matrix
+from ..domain.lab import CropRegion
 from ..domain.models import JobSettings, MediaInfo
+from ..domain.tooling import parse_listing_names
+from ..ports import CommandRunner
 
 SUPPORTED_VIDEO_CODECS = frozenset({"libx264", "libx265"})
 MIN_CRF = 0
@@ -19,11 +23,27 @@ class FFmpegCommandError(ValueError):
     """Raised when an encode command cannot be built from the supplied settings."""
 
 
+def detect_ffmpeg_filters(runner: CommandRunner, executable: str) -> frozenset[str]:
+    """Return the set of filter names supported by ``executable`` (empty on failure)."""
+    result = runner.run((executable, "-hide_banner", "-filters"), timeout=15.0)
+    if not result.ok:
+        return frozenset()
+    return parse_listing_names(result.stdout)
+
+
 class FFmpegCommandBuilder:
     """Build FFmpeg commands without executing them or invoking a shell."""
 
-    def __init__(self, executable: str) -> None:
+    def __init__(
+        self,
+        executable: str,
+        *,
+        available_filters: Collection[str] | None = None,
+    ) -> None:
         self._executable = executable
+        self._available_filters = (
+            frozenset(available_filters) if available_filters is not None else None
+        )
 
     def build(
         self,
@@ -37,8 +57,16 @@ class FFmpegCommandBuilder:
         preview_seconds: float | None = None,
     ) -> tuple[str, ...]:
         width, height = self._encode_dimensions(media_info, settings)
+        in_matrix = self._color_matrix(media_info, settings)
         filters = self._preprocessing_filters(media_info, settings)
-        filters = (*filters, f"scale={width}:{height}:flags=lanczos", "setsar=1")
+        post = [
+            f"scale={width}:{height}:flags=lanczos:in_color_matrix={in_matrix}:out_color_matrix=bt709",
+            "setsar=1",
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        ]
+        if settings.deband:
+            post.append(deband_filter(self._available_filters))
+        filters = (*filters, *post)
 
         if preview_start < 0:
             raise FFmpegCommandError("preview start must be zero or greater")
@@ -74,6 +102,12 @@ class FFmpegCommandBuilder:
                 settings.codec,
                 "-pix_fmt",
                 "yuv420p10le",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
                 "-crf",
                 str(settings.crf),
                 "-c:a",
@@ -94,10 +128,13 @@ class FFmpegCommandBuilder:
         *,
         start_frame: int = 0,
         frame_count: int | None = None,
+        preview_start: float = 0,
     ) -> tuple[str, ...]:
         if settings.frame_format not in SUPPORTED_FRAME_FORMATS:
             supported = ", ".join(sorted(SUPPORTED_FRAME_FORMATS))
             raise FFmpegCommandError(f"frame format must be one of: {supported}")
+        if preview_start < 0:
+            raise FFmpegCommandError("preview start must be zero or greater")
         filters = list(self._preprocessing_filters(media_info, settings))
         if start_frame < 0:
             raise FFmpegCommandError("start frame must be zero or greater")
@@ -111,11 +148,10 @@ class FFmpegCommandBuilder:
             "-hide_banner",
             "-nostdin",
             "-y",
-            "-i",
-            str(input_path),
-            "-map",
-            "0:v:0",
         ]
+        if preview_start > 0:
+            args.extend(("-ss", f"{preview_start:g}"))
+        args.extend(("-i", str(input_path), "-map", "0:v:0"))
         if filters:
             args.extend(("-vf", ",".join(filters)))
         args.extend(("-fps_mode", "passthrough", "-start_number", "0"))
@@ -134,11 +170,17 @@ class FFmpegCommandBuilder:
         frame_rate: Fraction,
         *,
         force: bool,
+        preview_start: float = 0,
+        preview_seconds: float | None = None,
     ) -> tuple[str, ...]:
         if frame_rate <= 0:
             raise FFmpegCommandError("frame rate must be positive")
+        if preview_start < 0:
+            raise FFmpegCommandError("preview start must be zero or greater")
+        if preview_seconds is not None and preview_seconds <= 0:
+            raise FFmpegCommandError("preview duration must be greater than zero")
         width, height = self._encode_dimensions(media_info, settings)
-        return (
+        command: list[str] = [
             self._executable,
             "-hide_banner",
             "-nostdin",
@@ -149,32 +191,56 @@ class FFmpegCommandBuilder:
             "0",
             "-i",
             str(frame_pattern),
-            "-i",
-            str(input_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a?",
-            "-map",
-            "1:s?",
-            "-map_metadata",
-            "1",
-            "-map_chapters",
-            "1",
-            "-vf",
-            f"scale={width}:{height}:flags=lanczos,setsar=1",
-            "-c:v",
-            settings.codec,
-            "-pix_fmt",
-            "yuv420p10le",
-            "-crf",
-            str(settings.crf),
-            "-c:a",
-            "copy",
-            "-c:s",
-            "copy",
-            str(output_path),
+        ]
+        if preview_start > 0:
+            command.extend(("-ss", f"{preview_start:g}"))
+        if preview_seconds is not None:
+            command.extend(("-t", f"{preview_seconds:g}"))
+        post_filters = [
+            f"scale={width}:{height}:flags=lanczos:out_color_matrix=bt709",
+            "setsar=1",
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        ]
+        if settings.deband:
+            post_filters.append(deband_filter(self._available_filters))
+        command.extend(
+            (
+                "-i",
+                str(input_path),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a?",
+                "-map",
+                "1:s?",
+                "-map_metadata",
+                "1",
+                "-map_chapters",
+                "1",
+                "-vf",
+                ",".join(post_filters),
+                "-c:v",
+                settings.codec,
+                "-pix_fmt",
+                "yuv420p10le",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-crf",
+                str(settings.crf),
+                "-c:a",
+                "copy",
+                "-c:s",
+                "copy",
+            )
         )
+        if preview_start > 0 or preview_seconds is not None:
+            command.append("-shortest")
+        command.append(str(output_path))
+        return tuple(command)
 
     @staticmethod
     def _encode_dimensions(media_info: MediaInfo, settings: JobSettings) -> tuple[int, int]:
@@ -194,12 +260,109 @@ class FFmpegCommandBuilder:
             raise FFmpegCommandError(str(exc)) from exc
 
     @staticmethod
-    def _preprocessing_filters(media_info: MediaInfo, settings: JobSettings) -> tuple[str, ...]:
+    def _color_matrix(media_info: MediaInfo, settings: JobSettings) -> str:
+        try:
+            return resolve_in_color_matrix(
+                settings.color_matrix,
+                height=media_info.height,
+                color_space=media_info.color_space,
+            )
+        except ValueError as exc:
+            raise FFmpegCommandError(str(exc)) from exc
+
+    def _preprocessing_filters(
+        self, media_info: MediaInfo, settings: JobSettings
+    ) -> tuple[str, ...]:
         try:
             return choose_filter_chain(
                 media_info.scan_type,
                 deinterlace=settings.deinterlace,
                 denoise=settings.denoise,
+                available_filters=self._available_filters,
             )
         except ValueError as exc:
             raise FFmpegCommandError(str(exc)) from exc
+
+
+class FFmpegLabImageBuilder:
+    """Build FFmpeg commands for zoomed nearest-neighbour crops and labelled contact sheets."""
+
+    def __init__(self, executable: str) -> None:
+        self._executable = executable
+
+    def build_extract_crop(
+        self,
+        video_path: Path,
+        timestamp: float,
+        crop: CropRegion,
+        out_size: tuple[int, int],
+        output_png: Path,
+    ) -> tuple[str, ...]:
+        if timestamp < 0:
+            raise FFmpegCommandError("timestamp must be zero or greater")
+        out_w, out_h = out_size
+        if out_w < 2 or out_h < 2:
+            raise FFmpegCommandError("output panel dimensions must be at least 2x2")
+        vf = f"{crop.as_ffmpeg_filter()},scale={out_w}:{out_h}:flags=neighbor,setsar=1"
+        command: list[str] = [
+            self._executable,
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+        ]
+        if timestamp > 0:
+            command.extend(("-ss", f"{timestamp:g}"))
+        command.extend(
+            (
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                vf,
+                str(output_png),
+            )
+        )
+        return tuple(command)
+
+    def build_compose_comparison(
+        self,
+        columns: Sequence[tuple[Path, Path]],
+        output_png: Path,
+    ) -> tuple[str, ...]:
+        if not columns:
+            raise FFmpegCommandError("at least one column is required to compose comparison.png")
+        command: list[str] = [
+            self._executable,
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+        ]
+        filter_parts: list[str] = []
+        col_labels: list[str] = []
+        for idx, (label_png, panel_png) in enumerate(columns):
+            command.extend(("-i", str(label_png), "-i", str(panel_png)))
+            in_label = idx * 2
+            in_panel = idx * 2 + 1
+            col_tag = f"col{idx}"
+            filter_parts.append(f"[{in_label}:v][{in_panel}:v]vstack=inputs=2[{col_tag}]")
+            col_labels.append(f"[{col_tag}]")
+        if len(columns) == 1:
+            filter_complex = filter_parts[0]
+            map_tag = "[col0]"
+        else:
+            filter_parts.append(f"{''.join(col_labels)}hstack=inputs={len(columns)}[out]")
+            filter_complex = ";".join(filter_parts)
+            map_tag = "[out]"
+        command.extend(
+            (
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                map_tag,
+                "-frames:v",
+                "1",
+                str(output_png),
+            )
+        )
+        return tuple(command)

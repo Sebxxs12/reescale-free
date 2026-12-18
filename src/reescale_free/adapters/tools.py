@@ -7,6 +7,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from .userdata import engine_candidates
+
 
 def _is_windows() -> bool:
     """Single place that asks the OS question, so tests can patch it without touching
@@ -23,7 +25,18 @@ class PathToolLocator:
         found = shutil.which(name)
         if found is not None:
             return found
+        engine = self._installed_engine(name)
+        if engine is not None:
+            return engine
         return self._winget_ffmpeg_tool(name)
+
+    @classmethod
+    def _installed_engine(cls, name: str) -> str | None:
+        for candidate in engine_candidates(name, "win32" if _is_windows() else sys.platform):
+            found = cls._explicit(candidate)
+            if found is not None:
+                return found
+        return None
 
     @staticmethod
     def _winget_ffmpeg_tool(name: str) -> str | None:
