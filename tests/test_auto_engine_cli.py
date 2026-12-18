@@ -54,8 +54,12 @@ def test_cli_default_without_the_binary_warns_and_uses_lanczos(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name in ("ffmpeg", "ffprobe"):
-        (bin_dir / name).symlink_to(shutil.which(name) or name)
+        try:
+            (bin_dir / name).symlink_to(shutil.which(name) or name)
+        except OSError:  # Windows without the symlink privilege
+            pytest.skip("creating symlinks is not permitted on this machine")
     monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))  # hide the WinGet FFmpeg fallback
 
     assert main(["upscale", str(source), "-o", str(tmp_path / "o.mkv"), "--dry-run"]) == 0
     captured = capsys.readouterr()

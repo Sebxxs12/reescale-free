@@ -78,6 +78,25 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
+## Quick start
+
+```bash
+reescale-free doctor                      # FFmpeg, ffprobe and Real-ESRGAN found?
+reescale-free upscale episode01.mp4 -o episode01_1080p.mkv
+```
+
+The defaults are `--engine auto --scale auto --target 1080`. With
+`realesrgan-ncnn-vulkan` installed (on `PATH`, via `--realesrgan-path` or the
+`REESCALE_REALESRGAN` environment variable) the first lines read, for a 360p source:
+
+```text
+Engine: auto -> Real-ESRGAN (C:\tools\realesrgan\realesrgan-ncnn-vulkan.exe)
+Scale: auto -> 3x (640x360 source, 1080p target)
+```
+
+If the binary is not found, the job still runs but prints a `WARNING` and uses
+Lanczos, which only resizes and adds **no** detail. Fix that before judging quality.
+
 ## Usage
 
 ```bash
@@ -150,8 +169,8 @@ it is not on `PATH`. Other FFmpeg installations and optional Real-ESRGAN or RIFE
 binaries must be available on `PATH` or configured through their environment
 variables.
 
-`doctor`, `probe`, and both `upscale` engines are implemented. Lanczos remains
-the default and serves as the no-AI reference. Real-ESRGAN runs through
+`doctor`, `probe`, and both `upscale` engines are implemented. The default engine
+is `auto` (Real-ESRGAN when installed); `--engine lanczos` is the no-AI reference. Real-ESRGAN runs through
 `realesrgan-ncnn-vulkan`; provide its location with `--realesrgan-path` or the
 `REESCALE_REALESRGAN` environment variable. Its options include `--model`,
 `--scale 2|3|4`, `--gpu`, `--tile-size`, and `--frame-format png|jpg`.

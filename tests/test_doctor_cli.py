@@ -12,6 +12,7 @@ def test_missing_tools_exit_code_1_with_install_hint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))  # an empty directory: nothing is installed
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))  # hide the WinGet FFmpeg fallback
     monkeypatch.delenv(REALESRGAN_ENV, raising=False)
     assert main(["doctor"]) == 1
     out = capsys.readouterr().out
