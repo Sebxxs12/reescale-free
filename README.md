@@ -281,6 +281,24 @@ finished only when its tests pass.
   chunking and resume support are planned for Phase 6.
 - Free Google Colab GPUs are fine for testing but not for long production runs.
 
+## What to expect
+
+Upscaling a heavily compressed web rip (for example, 640x360 H.264 at ~139 kb/s)
+will **not** look like a native 1080p Blu-ray release. Knowing what AI models
+can and cannot do helps you judge results honestly (use `reescale-free lab` for
+a synchronized, zoomed A/B crop):
+
+- **What AI improves:**
+  - Sharper, cleaner line art with less stair-stepping/aliasing than Lanczos.
+  - Smoother flat-colour fills and cleaner edges around characters.
+  - Fewer visible compression blocks when paired with `--denoise medium` (or `--denoise auto` / `--profile web-anime-compressed`) and `--deband`.
+- **What AI cannot recover:**
+  - Fine background texture or small facial detail already destroyed by low-bitrate compression.
+  - Severe macroblocking, banding, or mosquito noise if fed directly to the model without pre-filtering (Real-ESRGAN can sharpen those artifacts).
+  - Temporal flicker on fast pans (models run frame-by-frame).
+
+See [docs/BENCHMARK.md](docs/BENCHMARK.md) for hardware benchmark methodology and RTX 4060 Laptop measurements (placeholders until measured on real hardware).
+
 ## Limitations
 
 - AI upscaling predicts detail; it does not recover real information. Results
