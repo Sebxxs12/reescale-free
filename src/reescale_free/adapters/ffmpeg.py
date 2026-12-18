@@ -242,6 +242,109 @@ class FFmpegCommandBuilder:
         command.append(str(output_path))
         return tuple(command)
 
+    def build_encode_chunk(
+        self,
+        frame_pattern: Path,
+        segment_path: Path,
+        media_info: MediaInfo,
+        settings: JobSettings,
+        frame_rate: Fraction,
+    ) -> tuple[str, ...]:
+        """Encode one chunk of upscaled frames into a video-only segment."""
+        if frame_rate <= 0:
+            raise FFmpegCommandError("frame rate must be positive")
+        width, height = self._encode_dimensions(media_info, settings)
+        post_filters = [
+            f"scale={width}:{height}:flags=lanczos:out_color_matrix=bt709",
+            "setsar=1",
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        ]
+        if settings.deband:
+            post_filters.append(deband_filter(self._available_filters))
+        return (
+            self._executable,
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+            "-framerate",
+            f"{frame_rate.numerator}/{frame_rate.denominator}",
+            "-start_number",
+            "0",
+            "-i",
+            str(frame_pattern),
+            "-vf",
+            ",".join(post_filters),
+            "-c:v",
+            settings.codec,
+            "-pix_fmt",
+            "yuv420p10le",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-crf",
+            str(settings.crf),
+            "-an",
+            "-sn",
+            str(segment_path),
+        )
+
+    def build_concat_chunks(
+        self,
+        concat_list: Path,
+        input_path: Path,
+        output_path: Path,
+        *,
+        force: bool,
+        preview_start: float = 0,
+        preview_seconds: float | None = None,
+    ) -> tuple[str, ...]:
+        """Losslessly concatenate encoded chunk segments and mux source audio/subtitles."""
+        if preview_start < 0:
+            raise FFmpegCommandError("preview start must be zero or greater")
+        if preview_seconds is not None and preview_seconds <= 0:
+            raise FFmpegCommandError("preview duration must be greater than zero")
+        command: list[str] = [
+            self._executable,
+            "-hide_banner",
+            "-nostdin",
+            "-y" if force else "-n",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list),
+        ]
+        if preview_start > 0:
+            command.extend(("-ss", f"{preview_start:g}"))
+        if preview_seconds is not None:
+            command.extend(("-t", f"{preview_seconds:g}"))
+        command.extend(
+            (
+                "-i",
+                str(input_path),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a?",
+                "-map",
+                "1:s?",
+                "-map_metadata",
+                "1",
+                "-map_chapters",
+                "1",
+                "-c",
+                "copy",
+            )
+        )
+        if preview_start > 0 or preview_seconds is not None:
+            command.append("-shortest")
+        command.append(str(output_path))
+        return tuple(command)
+
     @staticmethod
     def _encode_dimensions(media_info: MediaInfo, settings: JobSettings) -> tuple[int, int]:
         if settings.codec not in SUPPORTED_VIDEO_CODECS:

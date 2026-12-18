@@ -210,12 +210,14 @@ def upscale_realesrgan(
     )
 
     workspace = output_path.parent / f".{output_path.name}.reescale_free"
-    completed_frames = workspace / "frames"
-    completed_frames.mkdir(parents=True, exist_ok=True)
+    segments_dir = workspace / "segments"
+    segments_dir.mkdir(parents=True, exist_ok=True)
     if not resume:
-        _clear_directory(completed_frames)
+        _clear_directory(segments_dir)
 
-    required_bytes = _estimated_storage_bytes(total_frames, width, height)
+    chunk_count = math.ceil(base_total_frames / settings.chunk_size)
+    chunk_frames = min(total_frames, settings.chunk_size * interpolation_scale)
+    required_bytes = _estimated_storage_bytes(chunk_frames, total_frames, width, height)
     if disk_checker is not None:
         try:
             free_bytes = disk_checker.free_bytes(workspace)
@@ -228,23 +230,18 @@ def upscale_realesrgan(
                 f"only {free_bytes / 1024 / 1024:.1f} MiB free"
             )
 
-    chunk_count = math.ceil(base_total_frames / settings.chunk_size)
     raw_completed = state.get("completed_chunks", [])
     completed_chunk_values = raw_completed if isinstance(raw_completed, list) else []
     completed_chunks = {chunk for chunk in completed_chunk_values if isinstance(chunk, int)}
+    segment_paths: list[Path] = []
+    final_command: tuple[str, ...] | None = None
 
     for chunk_index in range(chunk_count):
         start_frame = chunk_index * settings.chunk_size
         frame_count = min(settings.chunk_size, base_total_frames - start_frame)
-        existing_count = len(
-            _frame_range(
-                completed_frames,
-                settings.frame_format,
-                start_frame * interpolation_scale,
-                frame_count * interpolation_scale,
-            )
-        )
-        if chunk_index in completed_chunks and existing_count == frame_count * interpolation_scale:
+        segment_path = segments_dir / f"chunk_{chunk_index:05d}.mkv"
+        if chunk_count > 1 and chunk_index in completed_chunks and segment_path.is_file():
+            segment_paths.append(segment_path)
             if progress is not None:
                 progress(
                     min((start_frame + frame_count) * interpolation_scale, total_frames),
@@ -252,9 +249,10 @@ def upscale_realesrgan(
                 )
             continue
 
-        chunk_input = workspace / f"chunk_{chunk_index:05d}" / "input"
-        chunk_output = workspace / f"chunk_{chunk_index:05d}" / "output"
-        interpolated_output = workspace / f"chunk_{chunk_index:05d}" / "interpolated"
+        chunk_dir = workspace / f"chunk_{chunk_index:05d}"
+        chunk_input = chunk_dir / "input"
+        chunk_output = chunk_dir / "output"
+        interpolated_output = chunk_dir / "interpolated"
         chunk_input.mkdir(parents=True, exist_ok=True)
         chunk_output.mkdir(parents=True, exist_ok=True)
         interpolated_output.mkdir(parents=True, exist_ok=True)
@@ -277,6 +275,7 @@ def upscale_realesrgan(
         is_final_chunk = chunk_index == chunk_count - 1
         if is_final_chunk and len(input_files) == 0 and start_frame > 0:
             total_frames = start_frame * interpolation_scale
+            _clear_directory(chunk_dir)
             break
         if is_final_chunk and 0 < len(input_files) < frame_count:
             frame_count = len(input_files)
@@ -312,16 +311,61 @@ def upscale_realesrgan(
                 raise UpscaleError(
                     f"RIFE produced {len(output_files)} frames; expected {expected_output_count}"
                 )
+            encoded_frames_dir = interpolated_output
         else:
             output_files = source_output_files
+            encoded_frames_dir = chunk_output
 
+        # Ensure contiguous 0-based numbering for FFmpeg image2 demuxer
         for local_index, output_file in enumerate(output_files):
-            global_index = start_frame * interpolation_scale + local_index
-            destination = completed_frames / f"frame_{global_index:08d}.{settings.frame_format}"
+            expected_name = f"frame_{local_index:08d}.{settings.frame_format}"
+            if output_file.name != expected_name:
+                output_file.replace(encoded_frames_dir / expected_name)
+
+        # Keep one tiny preview image for live GUI updates
+        if output_files:
+            preview_copy = workspace / f"latest_preview.{settings.frame_format}"
             try:
-                output_file.replace(destination)
-            except OSError as exc:
-                raise UpscaleError(f"could not store upscaled frame {global_index}: {exc}") from exc
+                preview_copy.write_bytes(
+                    (
+                        encoded_frames_dir
+                        / f"frame_{len(output_files) - 1:08d}.{settings.frame_format}"
+                    ).read_bytes()
+                )
+            except OSError:
+                pass
+
+        chunk_pattern = encoded_frames_dir / f"frame_%08d.{settings.frame_format}"
+        if chunk_count == 1:
+            final_command = command_builder.build_from_frames(
+                chunk_pattern,
+                input_path,
+                output_path,
+                media_info,
+                settings,
+                frame_rate,
+                force=force,
+                preview_start=preview_start,
+                preview_seconds=preview_seconds,
+            )
+            _run_checked(runner, final_command, "FFmpeg encode failed")
+        else:
+            segment_command = command_builder.build_encode_chunk(
+                chunk_pattern,
+                segment_path,
+                media_info,
+                settings,
+                frame_rate,
+            )
+            _run_checked(runner, segment_command, f"FFmpeg chunk {chunk_index} encode failed")
+            segment_paths.append(segment_path)
+
+        # Immediately reclaim temporary PNG storage for this chunk before moving on
+        _clear_directory(chunk_dir)
+        try:
+            chunk_dir.rmdir()
+        except OSError:
+            pass
 
         completed_chunks.add(chunk_index)
         state = _state(
@@ -340,25 +384,26 @@ def upscale_realesrgan(
                 total_frames,
             )
 
-    completed_files = _frame_files(completed_frames, settings.frame_format)
-    if len(completed_files) != total_frames:
-        raise UpscaleError(
-            f"upscaled frame count mismatch: got {len(completed_files)}, expected {total_frames}"
+    if chunk_count > 1:
+        if not segment_paths:
+            raise UpscaleError("no encoded chunks were produced")
+        concat_list = workspace / "concat.txt"
+        lines = [
+            f"file '{str(path.resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
+            for path in segment_paths
+        ]
+        concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        final_command = command_builder.build_concat_chunks(
+            concat_list,
+            input_path,
+            output_path,
+            force=force,
+            preview_start=preview_start,
+            preview_seconds=preview_seconds,
         )
+        _run_checked(runner, final_command, "FFmpeg concat failed")
 
-    completed_pattern = completed_frames / f"frame_%08d.{settings.frame_format}"
-    encode_command = command_builder.build_from_frames(
-        completed_pattern,
-        input_path,
-        output_path,
-        media_info,
-        settings,
-        frame_rate,
-        force=force,
-        preview_start=preview_start,
-        preview_seconds=preview_seconds,
-    )
-    _run_checked(runner, encode_command, "FFmpeg encode failed")
+    assert final_command is not None
     _clear_directory(workspace)
     try:
         workspace.rmdir()
@@ -366,7 +411,7 @@ def upscale_realesrgan(
         pass
     if state_store is not None:
         state_store.clear()
-    return (encode_command,)
+    return (final_command,)
 
 
 def _settings_hash(input_path: Path, output_path: Path, settings: JobSettings) -> str:
@@ -449,9 +494,11 @@ def _state(
     }
 
 
-def _estimated_storage_bytes(total_frames: int, width: int, height: int) -> int:
-    raw_rgba_bytes = total_frames * width * height * 4
-    return int(raw_rgba_bytes * 1.5)
+def _estimated_storage_bytes(chunk_frames: int, total_frames: int, width: int, height: int) -> int:
+    """Peak temporary storage for one active chunk of PNG frames plus encoded segments."""
+    one_chunk_png_bytes = int(chunk_frames * width * height * 1.5)
+    encoded_segments_bytes = total_frames * 32_000
+    return one_chunk_png_bytes + encoded_segments_bytes
 
 
 def _frame_range(

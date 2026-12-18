@@ -136,8 +136,7 @@ class UpscaleWorker(QObject):
                     frame = (
                         self.output.parent
                         / f".{self.output.name}.reescale_free"
-                        / "frames"
-                        / f"frame_{done - 1:08d}.{self.settings.frame_format}"
+                        / f"latest_preview.{self.settings.frame_format}"
                     )
                     if frame.exists():
                         self.preview.emit(str(frame))
