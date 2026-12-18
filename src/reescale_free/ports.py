@@ -10,7 +10,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Protocol
 
+from .domain.lab import CropRegion
 from .domain.models import CommandResult, JobSettings, MediaInfo, ScanType
+from .domain.tooling import SmokeTestResult
 
 
 class CommandRunner(Protocol):
@@ -65,6 +67,7 @@ class EncodeCommandBuilder(Protocol):
         *,
         start_frame: int = 0,
         frame_count: int | None = None,
+        preview_start: float = 0,
     ) -> tuple[str, ...]: ...
 
     def build_from_frames(
@@ -77,6 +80,27 @@ class EncodeCommandBuilder(Protocol):
         frame_rate: Fraction,
         *,
         force: bool,
+        preview_start: float = 0,
+        preview_seconds: float | None = None,
+    ) -> tuple[str, ...]: ...
+
+
+class LabImageBuilder(Protocol):
+    """Builds FFmpeg commands to crop frames with nearest-neighbour zoom and stack columns."""
+
+    def build_extract_crop(
+        self,
+        video_path: Path,
+        timestamp: float,
+        crop: CropRegion,
+        out_size: tuple[int, int],
+        output_png: Path,
+    ) -> tuple[str, ...]: ...
+
+    def build_compose_comparison(
+        self,
+        columns: Sequence[tuple[Path, Path]],
+        output_png: Path,
     ) -> tuple[str, ...]: ...
 
 
@@ -114,3 +138,15 @@ class DiskSpaceChecker(Protocol):
     """Reports free filesystem capacity for temporary-frame storage."""
 
     def free_bytes(self, directory: Path) -> int: ...
+
+
+class AIEngineDiagnostics(Protocol):
+    """Proves that an installed AI upscaler can really run on this machine."""
+
+    def missing_model_files(self, executable: str, files: Sequence[str]) -> tuple[str, ...]:
+        """Names from ``files`` that are absent from the ``models/`` folder of ``executable``."""
+        ...
+
+    def smoke_test(self, executable: str, *, gpu_id: int, timeout: float) -> SmokeTestResult:
+        """Upscale a tiny generated image and report time, output size and GPU devices."""
+        ...

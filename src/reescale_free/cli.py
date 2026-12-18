@@ -14,24 +14,33 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
 from .adapters.disk import DiskSpaceChecker as DiskSpaceCheckerAdapter
-from .adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError
+from .adapters.ffmpeg import (
+    FFmpegCommandBuilder,
+    FFmpegCommandError,
+    FFmpegLabImageBuilder,
+    detect_ffmpeg_filters,
+)
 from .adapters.ffprobe import FFprobeAdapter, FFprobeError
 from .adapters.idet import FFmpegIdetAdapter, ScanDetectionError
-from .adapters.realesrgan import RealESRGANEngine, RealESRGANError
+from .adapters.realesrgan import RealESRGANDiagnostics, RealESRGANEngine, RealESRGANError
 from .adapters.rife import RIFEError, RIFEInterpolator
 from .adapters.runner import SubprocessRunner
 from .adapters.state_json import JSONStateStore, StateStoreError
 from .adapters.tools import PathToolLocator
+from .adapters.userdata import engine_dir
 from .app.batch import (
     BatchError,
     batch_upscale,
     format_batch_summary,
 )
 from .app.doctor import format_report, run_doctor
+from .app.engine import resolve_engine
+from .app.lab import LabError, run_lab
 from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
 from .app.quality import (
     QualityError,
@@ -41,7 +50,8 @@ from .app.quality import (
 )
 from .app.upscale import UpscaleError, upscale_lanczos, upscale_realesrgan
 from .config.profiles import ConfigError, resolve_settings
-from .domain.models import JobSettings
+from .domain.lab import parse_crop, parse_variants
+from .domain.models import ENGINE_AUTO, SCALE_AUTO, JobSettings
 
 PROG = "reescale-free"
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
@@ -56,9 +66,23 @@ SUBCOMMANDS: dict[str, tuple[str, int]] = {
     "upscale": ("Upscale a single file", 3),
     "batch": ("Upscale every file in a folder", 7),
     "compare": ("Compare two videos", 8),
+    "lab": ("Render a synchronized zoomed A/B comparison across variants", 8),
     "gui": ("Open the desktop upscaler window", 10),
 }
-IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch", "compare", "gui"})
+IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch", "compare", "lab", "gui"})
+
+
+def _scale_arg(value: str) -> int:
+    """Parse ``--scale``: ``auto`` or one of the model factors 2, 3, 4."""
+    if value == "auto":
+        return SCALE_AUTO
+    try:
+        scale = int(value)
+    except ValueError:
+        scale = 0
+    if scale not in (2, 3, 4):
+        raise argparse.ArgumentTypeError("scale must be auto, 2, 3 or 4")
+    return scale
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,6 +100,14 @@ def build_parser() -> argparse.ArgumentParser:
                 metavar="PATH",
                 help=f"path to realesrgan-ncnn-vulkan (or set {REALESRGAN_ENV})",
             )
+            command.add_argument(
+                "--gpu", type=int, default=0, help="GPU id for the AI smoke test (default: 0)"
+            )
+            command.add_argument(
+                "--no-gpu-test",
+                action="store_true",
+                help="skip the one-image Real-ESRGAN smoke test",
+            )
         elif name == "probe":
             command.add_argument("file", type=Path, help="input media file")
             command.add_argument("--json", action="store_true", help="print machine-readable JSON")
@@ -84,9 +116,12 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("-o", "--output", required=True, type=Path, help="output video")
             command.add_argument(
                 "--engine",
-                choices=("realesrgan", "lanczos"),
-                default="lanczos",
-                help="upscaling engine (default: lanczos)",
+                choices=(ENGINE_AUTO, "realesrgan", "lanczos"),
+                default=ENGINE_AUTO,
+                help=(
+                    "upscaling engine (default: auto = Real-ESRGAN if installed, otherwise "
+                    "Lanczos, which only resizes and adds no detail)"
+                ),
             )
             command.add_argument(
                 "--realesrgan-path",
@@ -101,10 +136,13 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument(
                 "--scale",
-                type=int,
-                choices=(2, 3, 4),
-                default=2,
-                help="Real-ESRGAN model scale (default: 2)",
+                type=_scale_arg,
+                default=SCALE_AUTO,
+                metavar="{auto,2,3,4}",
+                help=(
+                    "Real-ESRGAN model scale (default: auto = smallest factor that reaches "
+                    "the target height, e.g. 3 for a 360p source going to 1080p)"
+                ),
             )
             command.add_argument("--gpu", type=int, default=0, help="Real-ESRGAN GPU id")
             command.add_argument(
@@ -138,8 +176,28 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument(
                 "--denoise",
+                nargs="?",
+                const="light",
+                default="off",
+                choices=("off", "light", "medium", "strong", "auto"),
+                help=(
+                    "pre-upscale denoise/deblock level (bare --denoise = light; "
+                    "auto enables medium + deband for <400 kb/s or <=480p sources)"
+                ),
+            )
+            command.add_argument(
+                "--deband",
                 action="store_true",
-                help="apply the light hqdn3d denoiser",
+                help="apply light debanding after upscaling before the 10-bit encode",
+            )
+            command.add_argument(
+                "--color-matrix",
+                choices=("auto", "bt601", "bt709"),
+                default="auto",
+                help=(
+                    "source YUV colour matrix (default: auto = bt601 for untagged <=576p, "
+                    "bt709 otherwise; output is always tagged bt709)"
+                ),
             )
             command.add_argument(
                 "--codec",
@@ -160,7 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
                 "--preview-seconds",
                 type=float,
                 default=None,
-                help="limit Lanczos preview to this many seconds",
+                help="limit the upscale to a short preview of this many seconds",
             )
             command.add_argument(
                 "--interpolation",
@@ -200,19 +258,25 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument(
                 "--profile",
-                choices=("dvd-anime", "web-anime", "fast", "quality"),
+                choices=("dvd-anime", "web-anime", "web-anime-compressed", "fast", "quality"),
                 help="named settings profile",
             )
             command.add_argument("--config", type=Path, help="TOML configuration file")
             command.add_argument(
                 "--engine",
-                choices=("realesrgan", "lanczos"),
+                choices=(ENGINE_AUTO, "realesrgan", "lanczos"),
                 default=None,
-                help="upscaling engine",
+                help="upscaling engine (auto uses Real-ESRGAN when installed)",
             )
             command.add_argument("--target", type=int, default=None, help="output height")
             command.add_argument("--model", default=None, help="Real-ESRGAN model")
-            command.add_argument("--scale", type=int, choices=(2, 3, 4), default=None)
+            command.add_argument(
+                "--scale",
+                type=_scale_arg,
+                default=None,
+                metavar="{auto,2,3,4}",
+                help="Real-ESRGAN model scale (auto fits the target height)",
+            )
             command.add_argument("--gpu", type=int, default=None, help="GPU id")
             command.add_argument("--tile-size", type=int, default=None)
             command.add_argument(
@@ -226,7 +290,19 @@ def build_parser() -> argparse.ArgumentParser:
                 choices=("auto", "off", "force"),
                 default=None,
             )
-            command.add_argument("--denoise", action="store_true", default=None)
+            command.add_argument(
+                "--denoise",
+                nargs="?",
+                const="light",
+                default=None,
+                choices=("off", "light", "medium", "strong", "auto"),
+            )
+            command.add_argument("--deband", action="store_true", default=None)
+            command.add_argument(
+                "--color-matrix",
+                choices=("auto", "bt601", "bt709"),
+                default=None,
+            )
             command.add_argument(
                 "--codec",
                 choices=("libx265", "libx264"),
@@ -252,16 +328,85 @@ def build_parser() -> argparse.ArgumentParser:
                 "--metric", choices=("psnr", "ssim"), help="print one quality metric"
             )
             command.add_argument("--force", action="store_true", help="replace existing output")
+        elif name == "lab":
+            command.add_argument("file", type=Path, help="input media file")
+            command.add_argument(
+                "--at",
+                type=float,
+                default=0.0,
+                help="timestamp in seconds to extract and compare (default: 0)",
+            )
+            command.add_argument(
+                "--crop",
+                default=None,
+                help="source-space crop region WxH+X+Y (default: centered 25%% region)",
+            )
+            command.add_argument(
+                "--variants",
+                default="lanczos,animevideov3",
+                help="comma-separated variants (lanczos, animevideov3, x4plus-anime, x4plus)",
+            )
+            command.add_argument(
+                "--clip-seconds",
+                type=float,
+                default=3.0,
+                help="short clip duration rendered per variant in seconds (default: 3.0)",
+            )
+            command.add_argument("--target", type=int, default=1080, help="output height")
+            command.add_argument(
+                "--zoom",
+                type=int,
+                default=2,
+                help="nearest-neighbour zoom multiplier for crops (default: 2)",
+            )
+            command.add_argument(
+                "-o",
+                "--out",
+                type=Path,
+                default=Path("lab"),
+                help="output directory for PNGs, comparison.png and index.html (default: lab)",
+            )
+            command.add_argument("--gpu", type=int, default=0, help="Real-ESRGAN GPU id")
+            command.add_argument("--tile-size", type=int, default=0, help="Real-ESRGAN tile size")
+            command.add_argument(
+                "--deinterlace",
+                choices=("auto", "off", "force"),
+                default="auto",
+                help="pre-processing mode (default: auto)",
+            )
+            command.add_argument(
+                "--denoise",
+                nargs="?",
+                const="light",
+                default="off",
+                choices=("off", "light", "medium", "strong", "auto"),
+                help="pre-upscale denoise/deblock level",
+            )
+            command.add_argument(
+                "--deband",
+                action="store_true",
+                help="apply light debanding after upscaling",
+            )
+            command.add_argument(
+                "--realesrgan-path",
+                metavar="PATH",
+                help=f"path to {REALESRGAN_BINARY} (or set {REALESRGAN_ENV})",
+            )
     return parser
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     realesrgan = args.realesrgan_path or os.environ.get(REALESRGAN_ENV)
+    runner = SubprocessRunner()
     report = run_doctor(
-        SubprocessRunner(),
+        runner,
         PathToolLocator(),
         realesrgan_path=realesrgan,
         platform=sys.platform,
+        ai_diagnostics=RealESRGANDiagnostics(runner),
+        gpu_id=args.gpu,
+        smoke_test=not args.no_gpu_test,
+        data_dir=str(engine_dir(REALESRGAN_BINARY)),
     )
     print(format_report(report))
     return 0 if report.ok else 1
@@ -302,15 +447,26 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
         ffmpeg = locator.which("ffmpeg")
         if ffmpeg is None:
             raise UpscaleError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
+        choice = resolve_engine(
+            args.engine,
+            locator,
+            binary_name=REALESRGAN_BINARY,
+            env_var=REALESRGAN_ENV,
+            explicit_path=args.realesrgan_path,
+            env_path=os.environ.get(REALESRGAN_ENV),
+        )
+        print(choice.message, file=sys.stderr)
         settings = JobSettings(
             target_height=args.target,
-            engine=args.engine,
+            engine=choice.engine,
             model=args.model,
             scale=args.scale,
             codec=args.codec,
             crf=args.crf,
             deinterlace=args.deinterlace,
             denoise=args.denoise,
+            deband=args.deband,
+            color_matrix=args.color_matrix,
             gpu_id=args.gpu,
             tile_size=args.tile_size,
             frame_format=args.frame_format,
@@ -322,9 +478,14 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
         )
         reader = FFprobeAdapter(runner, ffprobe)
         scan_detector = FFmpegIdetAdapter(runner, ffmpeg)
-        command_builder = FFmpegCommandBuilder(ffmpeg)
+        available_filters = (
+            detect_ffmpeg_filters(runner, ffmpeg)
+            if settings.denoise in {"strong", "auto"} or settings.deband
+            else None
+        )
+        command_builder = FFmpegCommandBuilder(ffmpeg, available_filters=available_filters)
         commands: tuple[tuple[str, ...], ...]
-        if args.engine == "lanczos":
+        if choice.engine == "lanczos":
             commands = (
                 upscale_lanczos(
                     args.file,
@@ -338,16 +499,11 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                     dry_run=args.dry_run,
                     preview_start=args.preview_start,
                     preview_seconds=args.preview_seconds,
+                    log=lambda message: print(message, file=sys.stderr),
                 ),
             )
         else:
-            if args.preview_start != 0 or args.preview_seconds is not None:
-                raise UpscaleError("preview mode is currently supported only with --engine lanczos")
-            realesrgan = (
-                args.realesrgan_path
-                or os.environ.get(REALESRGAN_ENV)
-                or locator.which(REALESRGAN_BINARY)
-            )
+            realesrgan = choice.realesrgan_path
             if realesrgan is None:
                 raise UpscaleError(
                     f"{REALESRGAN_BINARY} was not found on PATH; "
@@ -390,6 +546,9 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                 disk_checker=DiskSpaceCheckerAdapter(),
                 progress=report_progress,
                 interpolator=interpolator,
+                log=lambda message: print(message, file=sys.stderr),
+                preview_start=args.preview_start,
+                preview_seconds=args.preview_seconds,
             )
     except (
         OSError,
@@ -435,6 +594,8 @@ def _cmd_batch(args: argparse.Namespace) -> int:
                 "chunk_size": args.chunk_size,
                 "deinterlace": args.deinterlace,
                 "denoise": args.denoise,
+                "deband": args.deband,
+                "color_matrix": args.color_matrix,
                 "codec": args.codec,
                 "crf": args.crf,
             },
@@ -450,22 +611,31 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         if ffmpeg is None:
             raise BatchError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
 
-        realesrgan: str | None = None
-        if settings.engine == "realesrgan":
-            realesrgan = (
-                args.realesrgan_path
-                or os.environ.get(REALESRGAN_ENV)
-                or locator.which(REALESRGAN_BINARY)
+        choice = resolve_engine(
+            settings.engine,
+            locator,
+            binary_name=REALESRGAN_BINARY,
+            env_var=REALESRGAN_ENV,
+            explicit_path=args.realesrgan_path,
+            env_path=os.environ.get(REALESRGAN_ENV),
+        )
+        print(choice.message, file=sys.stderr)
+        settings = replace(settings, engine=choice.engine)
+        realesrgan = choice.realesrgan_path
+        if settings.engine == "realesrgan" and realesrgan is None:
+            raise BatchError(
+                f"{REALESRGAN_BINARY} was not found on PATH; "
+                f"use --realesrgan-path or set {REALESRGAN_ENV}."
             )
-            if realesrgan is None:
-                raise BatchError(
-                    f"{REALESRGAN_BINARY} was not found on PATH; "
-                    f"use --realesrgan-path or set {REALESRGAN_ENV}."
-                )
 
         reader = FFprobeAdapter(runner, ffprobe)
         detector = FFmpegIdetAdapter(runner, ffmpeg)
-        builder = FFmpegCommandBuilder(ffmpeg)
+        available_filters = (
+            detect_ffmpeg_filters(runner, ffmpeg)
+            if settings.denoise in {"strong", "auto"} or settings.deband
+            else None
+        )
+        builder = FFmpegCommandBuilder(ffmpeg, available_filters=available_filters)
 
         def processor(source: Path, output: Path) -> None:
             if settings.engine == "lanczos":
@@ -565,6 +735,70 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_lab(args: argparse.Namespace) -> int:
+    try:
+        variants = parse_variants(args.variants)
+        crop = parse_crop(args.crop) if args.crop is not None else None
+        runner = SubprocessRunner()
+        locator = PathToolLocator()
+        ffprobe = locator.which("ffprobe")
+        ffmpeg = locator.which("ffmpeg")
+        if ffprobe is None:
+            raise LabError("ffprobe was not found on PATH; run `reescale-free doctor` for help.")
+        if ffmpeg is None:
+            raise LabError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
+
+        realesrgan_spec = (
+            args.realesrgan_path or os.environ.get(REALESRGAN_ENV) or REALESRGAN_BINARY
+        )
+        realesrgan_path = locator.which(realesrgan_spec)
+        engine = RealESRGANEngine(runner, realesrgan_path) if realesrgan_path is not None else None
+
+        available_filters = (
+            detect_ffmpeg_filters(runner, ffmpeg)
+            if args.denoise in {"strong", "auto"} or args.deband
+            else None
+        )
+        result = run_lab(
+            args.file,
+            args.out,
+            at=args.at,
+            variants=variants,
+            reader=FFprobeAdapter(runner, ffprobe),
+            scan_detector=FFmpegIdetAdapter(runner, ffmpeg),
+            command_builder=FFmpegCommandBuilder(ffmpeg, available_filters=available_filters),
+            lab_builder=FFmpegLabImageBuilder(ffmpeg),
+            runner=runner,
+            engine=engine,
+            crop=crop,
+            clip_seconds=args.clip_seconds,
+            target_height=args.target,
+            zoom=args.zoom,
+            gpu_id=args.gpu,
+            tile_size=args.tile_size,
+            deinterlace=args.deinterlace,
+            denoise=args.denoise,
+            deband=args.deband,
+            log=lambda message: print(message, file=sys.stderr),
+        )
+    except (
+        OSError,
+        ValueError,
+        LabError,
+        UpscaleError,
+        RealESRGANError,
+        ProbeError,
+        FFprobeError,
+        ScanDetectionError,
+        FFmpegCommandError,
+    ) as exc:
+        print(f"lab: {exc}", file=sys.stderr)
+        return 1
+    print(f"Comparison sheet: {result.comparison_png}")
+    print(f"Split viewer:     {result.html_path}")
+    return 0
+
+
 def format_command(command: Sequence[str]) -> str:
     """Render a command for display without using it for process execution."""
     if os.name == "nt":
@@ -590,6 +824,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_batch(args)
     if args.command == "compare":
         return _cmd_compare(args)
+    if args.command == "lab":
+        return _cmd_lab(args)
     if args.command == "gui":
         try:
             from .gui import main as gui_main

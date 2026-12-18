@@ -78,6 +78,25 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
+## Quick start
+
+```bash
+reescale-free doctor                      # FFmpeg, ffprobe and Real-ESRGAN found?
+reescale-free upscale episode01.mp4 -o episode01_1080p.mkv
+```
+
+The defaults are `--engine auto --scale auto --target 1080`. With
+`realesrgan-ncnn-vulkan` installed (on `PATH`, via `--realesrgan-path` or the
+`REESCALE_REALESRGAN` environment variable) the first lines read, for a 360p source:
+
+```text
+Engine: auto -> Real-ESRGAN (C:\tools\realesrgan\realesrgan-ncnn-vulkan.exe)
+Scale: auto -> 3x (640x360 source, 1080p target)
+```
+
+If the binary is not found, the job still runs but prints a `WARNING` and uses
+Lanczos, which only resizes and adds **no** detail. Fix that before judging quality.
+
 ## Usage
 
 ```bash
@@ -150,8 +169,8 @@ it is not on `PATH`. Other FFmpeg installations and optional Real-ESRGAN or RIFE
 binaries must be available on `PATH` or configured through their environment
 variables.
 
-`doctor`, `probe`, and both `upscale` engines are implemented. Lanczos remains
-the default and serves as the no-AI reference. Real-ESRGAN runs through
+`doctor`, `probe`, and both `upscale` engines are implemented. The default engine
+is `auto` (Real-ESRGAN when installed); `--engine lanczos` is the no-AI reference. Real-ESRGAN runs through
 `realesrgan-ncnn-vulkan`; provide its location with `--realesrgan-path` or the
 `REESCALE_REALESRGAN` environment variable. Its options include `--model`,
 `--scale 2|3|4`, `--gpu`, `--tile-size`, and `--frame-format png|jpg`.
@@ -261,6 +280,24 @@ finished only when its tests pass.
 - Phase 5 uses temporary frame files and cleans them when each job finishes;
   chunking and resume support are planned for Phase 6.
 - Free Google Colab GPUs are fine for testing but not for long production runs.
+
+## What to expect
+
+Upscaling a heavily compressed web rip (for example, 640x360 H.264 at ~139 kb/s)
+will **not** look like a native 1080p Blu-ray release. Knowing what AI models
+can and cannot do helps you judge results honestly (use `reescale-free lab` for
+a synchronized, zoomed A/B crop):
+
+- **What AI improves:**
+  - Sharper, cleaner line art with less stair-stepping/aliasing than Lanczos.
+  - Smoother flat-colour fills and cleaner edges around characters.
+  - Fewer visible compression blocks when paired with `--denoise medium` (or `--denoise auto` / `--profile web-anime-compressed`) and `--deband`.
+- **What AI cannot recover:**
+  - Fine background texture or small facial detail already destroyed by low-bitrate compression.
+  - Severe macroblocking, banding, or mosquito noise if fed directly to the model without pre-filtering (Real-ESRGAN can sharpen those artifacts).
+  - Temporal flicker on fast pans (models run frame-by-frame).
+
+See [docs/BENCHMARK.md](docs/BENCHMARK.md) for hardware benchmark methodology and RTX 4060 Laptop measurements (placeholders until measured on real hardware).
 
 ## Limitations
 

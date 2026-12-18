@@ -24,6 +24,9 @@ reescale-free-gui = "reescale_free.gui:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"reescale_free.gui" = ["assets/**/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
@@ -48,5 +51,5 @@ module = "PySide6.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "reescale_free.gui"
+module = ["reescale_free.gui", "reescale_free.gui.*"]
 disallow_subclassing_any = false

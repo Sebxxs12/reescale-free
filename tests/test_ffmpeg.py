@@ -39,7 +39,11 @@ def test_command_scales_anamorphic_dvd_and_preserves_streams() -> None:
 
     assert command[0] == "ffmpeg"
     assert command[command.index("-i") + 1] == "input file.mkv"
-    assert command[command.index("-vf") + 1] == "scale=1440:1080:flags=lanczos,setsar=1"
+    assert (
+        command[command.index("-vf") + 1]
+        == "scale=1440:1080:flags=lanczos:in_color_matrix=bt601:out_color_matrix=bt709,"
+        "setsar=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    )
     assert command[command.index("-pix_fmt") + 1] == "yuv420p10le"
     assert command[command.index("-c:v") + 1] == "libx265"
     assert command[command.index("-crf") + 1] == "20"
@@ -60,7 +64,11 @@ def test_command_uses_x264_crf_and_force_overwrite() -> None:
         JobSettings(target_height=720, engine="lanczos", codec="libx264", crf=23),
         force=True,
     )
-    assert command[command.index("-vf") + 1] == "scale=1280:720:flags=lanczos,setsar=1"
+    assert (
+        command[command.index("-vf") + 1]
+        == "scale=1280:720:flags=lanczos:in_color_matrix=bt709:out_color_matrix=bt709,"
+        "setsar=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    )
     assert command[command.index("-c:v") + 1] == "libx264"
     assert command[command.index("-crf") + 1] == "23"
     assert "-y" in command
@@ -74,7 +82,11 @@ def test_progressive_auto_command_has_no_preprocessing_filters() -> None:
         replace(_media_info(), scan_type=ScanType.PROGRESSIVE),
         JobSettings(engine="lanczos", deinterlace="auto"),
     )
-    assert command[command.index("-vf") + 1] == "scale=1440:1080:flags=lanczos,setsar=1"
+    assert (
+        command[command.index("-vf") + 1]
+        == "scale=1440:1080:flags=lanczos:in_color_matrix=bt601:out_color_matrix=bt709,"
+        "setsar=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    )
 
 
 def test_selected_preprocessing_filters_precede_scaling() -> None:
@@ -85,7 +97,9 @@ def test_selected_preprocessing_filters_precede_scaling() -> None:
         JobSettings(engine="lanczos", denoise=True),
     )
     assert command[command.index("-vf") + 1] == (
-        "bwdif=mode=send_field,hqdn3d=1.5:1.5:6:6,scale=1440:1080:flags=lanczos,setsar=1"
+        "bwdif=mode=send_field,hqdn3d=1.5:1.5:6:6,"
+        "scale=1440:1080:flags=lanczos:in_color_matrix=bt601:out_color_matrix=bt709,"
+        "setsar=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
     )
 
 
@@ -164,6 +178,9 @@ def test_encode_command_uses_processed_rate_and_original_audio_metadata() -> Non
     assert command[command.index("-map_metadata") + 1] == "1"
     assert command[command.index("-map_chapters") + 1] == "1"
     assert command[command.index("-map") + 1] == "0:v:0"
-    assert command[command.index("-vf") + 1] == "scale=960:720:flags=lanczos,setsar=1"
+    assert (
+        command[command.index("-vf") + 1] == "scale=960:720:flags=lanczos:out_color_matrix=bt709,"
+        "setsar=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    )
     assert command[command.index("-map", command.index("-map") + 1) + 1] == "1:a?"
     assert "-y" in command
