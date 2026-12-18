@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -18,6 +19,7 @@ except ImportError as exc:  # pragma: no cover - optional GUI dependency
     ) from exc
 
 from ..adapters.disk import DiskSpaceChecker as DiskSpaceCheckerAdapter
+from ..adapters.downloader import UrllibFileDownloader
 from ..adapters.ffmpeg import FFmpegCommandBuilder, detect_ffmpeg_filters
 from ..adapters.ffprobe import FFprobeAdapter
 from ..adapters.idet import FFmpegIdetAdapter
@@ -29,7 +31,9 @@ from ..adapters.tools import PathToolLocator
 from ..adapters.userdata import engine_dir
 from ..app.doctor import format_report, run_doctor
 from ..app.engine import resolve_engine
+from ..app.installer import install_realesrgan
 from ..app.upscale import upscale_lanczos, upscale_realesrgan
+from ..config.engines import realesrgan_release_for
 from ..domain.aspect import auto_model_scale, target_dimensions
 from ..domain.filters import choose_filter_chain, deband_filter, resolve_denoise_level
 from ..domain.models import SCALE_AUTO, JobSettings
@@ -442,5 +446,94 @@ class PreviewFrameWorker(QObject):
                 summary = f"Preview @ {self.timestamp_s:g}s · Lanczos"
 
             self.ready.emit(str(before_png), str(after_png), summary)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+
+def detect_missing_dependencies() -> tuple[bool, bool]:
+    """Return ``(missing_ffmpeg, missing_realesrgan)`` for first-run setup detection."""
+    locator = PathToolLocator()
+    missing_ffmpeg = locator.which("ffmpeg") is None or locator.which("ffprobe") is None
+    realesrgan_spec = os.environ.get(REALESRGAN_ENV) or REALESRGAN_BINARY
+    realesrgan = locator.which(realesrgan_spec)
+    if realesrgan is None:
+        return (missing_ffmpeg, True)
+    missing_models = bool(
+        RealESRGANDiagnostics(SubprocessRunner()).missing_model_files(
+            realesrgan, REQUIRED_MODEL_FILES
+        )
+    )
+    return (missing_ffmpeg, missing_models)
+
+
+class SetupWorker(QObject):
+    """Automatically installs missing FFmpeg (Windows winget) and Real-ESRGAN + models."""
+
+    progress = Signal(int, str)
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, *, install_ffmpeg: bool, install_ai: bool) -> None:
+        super().__init__()
+        self.install_ffmpeg = install_ffmpeg
+        self.install_ai = install_ai
+
+    def run(self) -> None:
+        try:
+            installed: list[str] = []
+            if self.install_ffmpeg:
+                self.progress.emit(5, "Installing FFmpeg via winget...")
+                if sys.platform.startswith("win"):
+                    result = SubprocessRunner().run(
+                        (
+                            "winget",
+                            "install",
+                            "--id",
+                            "Gyan.FFmpeg",
+                            "--exact",
+                            "--accept-source-agreements",
+                            "--accept-package-agreements",
+                        ),
+                        timeout=300.0,
+                    )
+                    if not result.ok:
+                        raise RuntimeError(
+                            "Could not install FFmpeg automatically via winget.\n"
+                            "Please run `winget install --id Gyan.FFmpeg --exact` in PowerShell."
+                        )
+                    installed.append("FFmpeg")
+                else:
+                    raise RuntimeError(
+                        "Please install FFmpeg with your system package manager "
+                        "(e.g. `sudo apt install ffmpeg` or `brew install ffmpeg`)."
+                    )
+
+            if self.install_ai:
+                release = realesrgan_release_for(sys.platform)
+                dest = engine_dir(REALESRGAN_BINARY)
+                if dest is None:
+                    raise RuntimeError("Could not resolve user data directory for Real-ESRGAN")
+                self.progress.emit(15, f"Downloading {release.name} {release.version}...")
+
+                def on_dl(done: int, total: int) -> None:
+                    expected = total or release.size_bytes
+                    pct = 15 + round(min(1.0, done / max(expected, 1)) * 75)
+                    self.progress.emit(
+                        pct,
+                        f"Downloading Real-ESRGAN + models · "
+                        f"{done / 1024 / 1024:.1f}/{expected / 1024 / 1024:.1f} MiB",
+                    )
+
+                install_realesrgan(
+                    release,
+                    dest,
+                    downloader=UrllibFileDownloader(),
+                    progress=on_dl,
+                )
+                self.progress.emit(95, "Verified SHA-256 and extracted models")
+                installed.append("Real-ESRGAN + models")
+
+            self.progress.emit(100, "Setup complete")
+            self.succeeded.emit(", ".join(installed) or "Already installed")
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
