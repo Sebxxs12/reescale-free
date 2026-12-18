@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,17 +15,20 @@ except ImportError as exc:  # pragma: no cover - optional GUI dependency
     ) from exc
 
 from ..adapters.disk import DiskSpaceChecker as DiskSpaceCheckerAdapter
-from ..adapters.ffmpeg import FFmpegCommandBuilder
+from ..adapters.ffmpeg import FFmpegCommandBuilder, detect_ffmpeg_filters
 from ..adapters.ffprobe import FFprobeAdapter
 from ..adapters.idet import FFmpegIdetAdapter
-from ..adapters.realesrgan import RealESRGANEngine
+from ..adapters.realesrgan import RealESRGANDiagnostics, RealESRGANEngine
 from ..adapters.rife import RIFEInterpolator
 from ..adapters.runner import SubprocessRunner
 from ..adapters.state_json import JSONStateStore
 from ..adapters.tools import PathToolLocator
+from ..adapters.userdata import engine_dir
+from ..app.doctor import format_report, run_doctor
 from ..app.engine import resolve_engine
 from ..app.upscale import upscale_lanczos, upscale_realesrgan
 from ..domain.models import JobSettings
+from ..domain.tooling import REQUIRED_MODEL_FILES
 
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
 RIFE_ENV = "REESCALE_RIFE"
@@ -67,7 +71,12 @@ class UpscaleWorker(QObject):
 
             reader = FFprobeAdapter(runner, ffprobe)
             detector = FFmpegIdetAdapter(runner, ffmpeg)
-            builder = FFmpegCommandBuilder(ffmpeg)
+            available_filters = (
+                detect_ffmpeg_filters(runner, ffmpeg)
+                if self.settings.denoise in {"strong", "auto"} or self.settings.deband
+                else None
+            )
+            builder = FFmpegCommandBuilder(ffmpeg, available_filters=available_filters)
 
             choice = resolve_engine(
                 self.settings.engine,
@@ -110,9 +119,17 @@ class UpscaleWorker(QObject):
                         )
                     interpolator = RIFEInterpolator(runner, rife)
 
+                started_at = time.monotonic()
+
                 def report_progress(done: int, total: int) -> None:
                     percent = max(1, min(99, round(done * 100 / total)))
-                    self.progress.emit(percent, f"{done}/{total} frames completed")
+                    elapsed = max(time.monotonic() - started_at, 0.001)
+                    fps = done / elapsed
+                    eta_s = max(total - done, 0) / fps if fps > 0 else 0.0
+                    self.progress.emit(
+                        percent,
+                        f"Upscale · {done}/{total} frames · {fps:.1f} fps · ETA {eta_s:.0f}s",
+                    )
                     frame = (
                         self.output.parent
                         / f".{self.output.name}.reescale_free"
@@ -144,3 +161,61 @@ class UpscaleWorker(QObject):
             self.succeeded.emit(str(self.output))
         except Exception as exc:  # noqa: BLE001 - report all worker failures in the UI
             self.failed.emit(str(exc))
+
+
+def detect_engine_status(*, run_smoke: bool = False) -> tuple[bool, str, str]:
+    """Check whether Real-ESRGAN and its models are ready.
+
+    Returns ``(ai_ready, badge_text, full_doctor_report)``.
+    """
+    runner = SubprocessRunner()
+    locator = PathToolLocator()
+    realesrgan_spec = os.environ.get(REALESRGAN_ENV) or REALESRGAN_BINARY
+    realesrgan = locator.which(realesrgan_spec)
+    diagnostics = RealESRGANDiagnostics(runner)
+    if realesrgan is None:
+        report = format_report(
+            run_doctor(
+                runner,
+                locator,
+                realesrgan_path=os.environ.get(REALESRGAN_ENV),
+                platform="win32" if os.name == "nt" else "linux",
+                ai_diagnostics=diagnostics,
+                smoke_test=False,
+                data_dir=str(engine_dir(REALESRGAN_BINARY)),
+            )
+        )
+        return (False, "Using basic resize: AI engine not found", report)
+
+    missing = diagnostics.missing_model_files(realesrgan, REQUIRED_MODEL_FILES)
+    if missing:
+        report = format_report(
+            run_doctor(
+                runner,
+                locator,
+                realesrgan_path=realesrgan,
+                platform="win32" if os.name == "nt" else "linux",
+                ai_diagnostics=diagnostics,
+                smoke_test=False,
+                data_dir=str(engine_dir(REALESRGAN_BINARY)),
+            )
+        )
+        return (False, "AI models missing next to binary", report)
+
+    if run_smoke:
+        report_obj = run_doctor(
+            runner,
+            locator,
+            realesrgan_path=realesrgan,
+            platform="win32" if os.name == "nt" else "linux",
+            ai_diagnostics=diagnostics,
+            smoke_test=True,
+            data_dir=str(engine_dir(REALESRGAN_BINARY)),
+        )
+        gpu_check = next((c for c in report_obj.checks if c.name == "realesrgan gpu test"), None)
+        if gpu_check is not None and gpu_check.status.value == "OK":
+            gpu_label = gpu_check.detail.split(",", 1)[0]
+            return (True, f"AI ready · {gpu_label}", format_report(report_obj))
+        return (False, "AI GPU check failed", format_report(report_obj))
+
+    return (True, "AI ready · Real-ESRGAN", "")

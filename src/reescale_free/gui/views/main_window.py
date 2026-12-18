@@ -1,4 +1,4 @@
-"""Main application window for the reescale_free desktop GUI."""
+"""Minimalist 3-zone main window for the reescale_free desktop GUI (U3)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,12 @@ try:
     from PySide6.QtCore import Qt, QThread, QUrl
     from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QPixmap
     from PySide6.QtWidgets import (
+        QButtonGroup,
+        QCheckBox,
         QComboBox,
         QFileDialog,
+        QFrame,
+        QGridLayout,
         QHBoxLayout,
         QLabel,
         QLineEdit,
@@ -21,6 +25,7 @@ try:
         QProgressBar,
         QPushButton,
         QSpinBox,
+        QStackedWidget,
         QVBoxLayout,
         QWidget,
     )
@@ -29,75 +34,209 @@ except ImportError as exc:  # pragma: no cover - optional GUI dependency
         'PySide6 is required for the desktop GUI; install it with `pip install -e ".[gui]"`'
     ) from exc
 
+from ...adapters.ffprobe import FFprobeAdapter, FFprobeError
 from ...adapters.runner import SubprocessRunner
 from ...adapters.tools import PathToolLocator
-from ...domain.models import SCALE_AUTO, JobSettings
+from ...domain.models import SCALE_AUTO, JobSettings, MediaInfo
 from ..icons import app_icon, load_icon
+from ..presets import (
+    PRESETS_BY_KEY,
+    TARGET_RESOLUTIONS,
+    UI_PRESETS,
+    recommended_preset,
+    source_verdict,
+)
 from ..theme import build_qss, get_tokens, load_fonts, resolve_theme_mode
-from ..worker import UpscaleWorker
+from ..worker import UpscaleWorker, detect_engine_status
 
 
 class ReescaleMainWindow(QMainWindow):
-    def __init__(self, *, theme_mode: str = "system") -> None:
+    def __init__(self, *, theme_mode: str = "system", check_engine: bool = True) -> None:
         super().__init__()
         self.setWindowTitle("reescale_free")
-        self.resize(1120, 720)
+        self.resize(1040, 720)
         self.setAcceptDrops(True)
         self.source_path: Path | None = None
         self.output_path: Path | None = None
+        self.media_info: MediaInfo | None = None
         self.worker_thread: QThread | None = None
         self.worker: UpscaleWorker | None = None
         self.theme_mode = resolve_theme_mode(theme_mode)
+        self.active_preset = "clean"
+        self._doctor_report = ""
         load_fonts()
         self._build_ui()
+        self.select_preset("clean")
         self.set_theme(self.theme_mode)
+        if check_engine:
+            self.refresh_engine_badge(run_smoke=False)
 
     def _build_ui(self) -> None:
         central = QWidget()
         root = QVBoxLayout(central)
-        root.setContentsMargins(18, 18, 18, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(14)
 
+        # --- Header ---
         header = QHBoxLayout()
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
-        title = QLabel("REESCALE FREE")
+        title = QLabel("reescale_free")
         title.setObjectName("title")
-        subtitle = QLabel("Upscale, interpolate and export media")
+        subtitle = QLabel("Anime AI upscaler · FFmpeg + Real-ESRGAN")
         subtitle.setObjectName("subtitle")
         title_box.addWidget(title)
         title_box.addWidget(subtitle)
         header.addLayout(title_box, 1)
+
         self.theme_button = QPushButton("Light")
         self.theme_button.setToolTip("Toggle dark / light theme")
         self.theme_button.clicked.connect(self.toggle_theme)
         header.addWidget(self.theme_button)
         root.addLayout(header)
 
-        file_row = QHBoxLayout()
-        self.source_edit = QLineEdit()
-        self.source_edit.setPlaceholderText("Drop a video here or choose an input...")
-        self.source_edit.setReadOnly(True)
+        # --- Zone 1: Drop zone (empty) / File card + Previews (loaded) ---
+        self.zone1_stack = QStackedWidget()
+
+        drop_page = QFrame()
+        drop_page.setObjectName("dropZone")
+        drop_layout = QVBoxLayout(drop_page)
+        drop_layout.setContentsMargins(24, 36, 24, 36)
+        drop_layout.setSpacing(12)
+        drop_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.drop_headline = QLabel("Drop an episode here")
+        self.drop_headline.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.drop_headline.setStyleSheet("font-size: 18px; font-weight: 700;")
+        self.drop_hint = QLabel("MP4, MKV, MOV, WebM · or browse from disk")
+        self.drop_hint.setObjectName("subtitle")
+        self.drop_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.source_button = QPushButton("Choose video")
         self.source_button.clicked.connect(self.choose_source)
-        file_row.addWidget(self.source_edit, 1)
-        file_row.addWidget(self.source_button)
-        root.addLayout(file_row)
+        drop_layout.addWidget(self.drop_headline)
+        drop_layout.addWidget(self.drop_hint)
+        drop_layout.addWidget(self.source_button, 0, Qt.AlignmentFlag.AlignCenter)
+        self.zone1_stack.addWidget(drop_page)
+
+        loaded_page = QWidget()
+        loaded_layout = QVBoxLayout(loaded_page)
+        loaded_layout.setContentsMargins(0, 0, 0, 0)
+        loaded_layout.setSpacing(10)
+
+        card = QFrame()
+        card.setObjectName("card")
+        card_row = QHBoxLayout(card)
+        card_row.setContentsMargins(14, 10, 14, 10)
+        card_row.setSpacing(12)
+
+        meta_col = QVBoxLayout()
+        meta_col.setSpacing(4)
+        self.file_name_label = QLabel("")
+        self.file_name_label.setStyleSheet("font-size: 15px; font-weight: 700;")
+        self.file_meta_label = QLabel("")
+        self.file_meta_label.setObjectName("subtitle")
+        meta_col.addWidget(self.file_name_label)
+        meta_col.addWidget(self.file_meta_label)
+        card_row.addLayout(meta_col, 1)
+
+        self.verdict_chip = QLabel("")
+        self.verdict_chip.setObjectName("chip")
+        card_row.addWidget(self.verdict_chip)
+
+        self.change_source_button = QPushButton("Change")
+        self.change_source_button.clicked.connect(self.choose_source)
+        card_row.addWidget(self.change_source_button)
+        loaded_layout.addWidget(card)
 
         previews = QHBoxLayout()
+        previews.setSpacing(12)
         self.source_preview = QLabel("Original")
         self.result_preview = QLabel("Result")
         for preview in (self.source_preview, self.result_preview):
-            preview.setMinimumHeight(340)
+            preview.setMinimumHeight(240)
             preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
             preview.setObjectName("preview")
-        previews.addWidget(self.source_preview)
-        previews.addWidget(self.result_preview)
-        root.addLayout(previews)
+        previews.addWidget(self.source_preview, 1)
+        previews.addWidget(self.result_preview, 1)
+        loaded_layout.addLayout(previews, 1)
 
-        controls = QHBoxLayout()
+        self.zone1_stack.addWidget(loaded_page)
+        root.addWidget(self.zone1_stack, 1)
+
+        # Keep source_edit for compatibility with existing callers/tests (hidden in compact card)
+        self.source_edit = QLineEdit()
+        self.source_edit.setVisible(False)
+
+        # --- Zone 2: Presets + Target resolution segmented control ---
+        zone2 = QHBoxLayout()
+        zone2.setSpacing(12)
+
+        preset_box = QVBoxLayout()
+        preset_box.setSpacing(6)
+        preset_box.addWidget(self._control_label("Preset"))
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(8)
+        self.preset_group = QButtonGroup(self)
+        self.preset_group.setExclusive(True)
+        self.preset_buttons: dict[str, QPushButton] = {}
+        for preset in UI_PRESETS:
+            btn = QPushButton(preset.label_en)
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _checked=False, k=preset.key: self.select_preset(k))
+            self.preset_group.addButton(btn)
+            self.preset_buttons[preset.key] = btn
+            preset_row.addWidget(btn)
+        preset_box.addLayout(preset_row)
+        zone2.addLayout(preset_box, 1)
+
+        res_box = QVBoxLayout()
+        res_box.setSpacing(6)
+        res_box.addWidget(self._control_label("Target resolution"))
+        res_row = QHBoxLayout()
+        res_row.setSpacing(6)
+        self.resolution_group = QButtonGroup(self)
+        self.resolution_group.setExclusive(True)
+        self.resolution_buttons: dict[int, QPushButton] = {}
+        for label, height in TARGET_RESOLUTIONS:
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _checked=False, h=height: self.set_target_height(h))
+            self.resolution_group.addButton(btn)
+            self.resolution_buttons[height] = btn
+            res_row.addWidget(btn)
+        res_box.addLayout(res_row)
+        zone2.addLayout(res_box)
+        root.addLayout(zone2)
+
+        # --- Zone 3: Collapsible Advanced Drawer ---
+        drawer_header = QHBoxLayout()
+        self.advanced_toggle = QPushButton("Advanced settings")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setChecked(False)
+        self.advanced_toggle.toggled.connect(self._toggle_advanced)
+        drawer_header.addWidget(self.advanced_toggle)
+        drawer_header.addStretch()
+        root.addLayout(drawer_header)
+
+        self.advanced_drawer = QFrame()
+        self.advanced_drawer.setObjectName("card")
+        self.advanced_drawer.setVisible(False)
+        adv = QGridLayout(self.advanced_drawer)
+        adv.setContentsMargins(14, 12, 14, 12)
+        adv.setHorizontalSpacing(12)
+        adv.setVerticalSpacing(8)
+
         self.engine = QComboBox()
         self.engine.addItems(["auto", "realesrgan", "lanczos"])
+        self.model = QComboBox()
+        self.model.addItems(
+            ["realesr-animevideov3", "realesrgan-x4plus-anime", "realesrgan-x4plus"]
+        )
+        self.scale = QComboBox()
+        self.scale.addItems(["auto", "2", "3", "4"])
+        self.denoise = QComboBox()
+        self.denoise.addItems(["off", "light", "medium", "strong", "auto"])
+        self.deband = QCheckBox("Deband before 10-bit encode")
         self.target = QSpinBox()
         self.target.setRange(240, 4320)
         self.target.setValue(1080)
@@ -106,66 +245,144 @@ class ReescaleMainWindow(QMainWindow):
         self.codec.addItems(["libx265", "libx264"])
         self.crf = QSpinBox()
         self.crf.setRange(0, 51)
-        self.crf.setValue(20)
+        self.crf.setValue(18)
         self.interpolation = QComboBox()
         self.interpolation.addItems(["off", "rife"])
         self.interpolation_scale = QSpinBox()
         self.interpolation_scale.setRange(2, 4)
         self.interpolation_scale.setValue(2)
-
-        controls.addWidget(self._control_label("Engine"))
-        controls.addWidget(self.engine)
-        controls.addWidget(self._control_label("Target"))
-        controls.addWidget(self.target)
-        controls.addWidget(self._control_label("Codec"))
-        controls.addWidget(self.codec)
-        controls.addWidget(self._control_label("CRF"))
-        controls.addWidget(self.crf)
-        controls.addWidget(self._control_label("Interpolation"))
-        controls.addWidget(self.interpolation)
-        controls.addWidget(self.interpolation_scale)
-        root.addLayout(controls)
-
-        action_row = QHBoxLayout()
+        self.tile_size = QSpinBox()
+        self.tile_size.setRange(0, 2048)
+        self.tile_size.setValue(0)
+        self.gpu_id = QSpinBox()
+        self.gpu_id.setRange(0, 16)
+        self.gpu_id.setValue(0)
         self.output_edit = QLineEdit()
         self.output_edit.setPlaceholderText("Output file...")
         self.output_edit.setReadOnly(True)
-        output_button = QPushButton("Choose output")
-        output_button.clicked.connect(self.choose_output)
-        self.run_button = QPushButton("Start upscale")
-        self.run_button.setObjectName("primary")
-        self.run_button.clicked.connect(self.start_upscale)
-        action_row.addWidget(self.output_edit, 1)
-        action_row.addWidget(output_button)
-        action_row.addWidget(self.run_button)
-        root.addLayout(action_row)
+        self.output_button = QPushButton("Choose output")
+        self.output_button.clicked.connect(self.choose_output)
 
+        adv.addWidget(self._control_label("Engine"), 0, 0)
+        adv.addWidget(self.engine, 0, 1)
+        adv.addWidget(self._control_label("Model"), 0, 2)
+        adv.addWidget(self.model, 0, 3)
+        adv.addWidget(self._control_label("Scale"), 0, 4)
+        adv.addWidget(self.scale, 0, 5)
+
+        adv.addWidget(self._control_label("Denoise"), 1, 0)
+        adv.addWidget(self.denoise, 1, 1)
+        adv.addWidget(self._control_label("Codec"), 1, 2)
+        adv.addWidget(self.codec, 1, 3)
+        adv.addWidget(self._control_label("CRF"), 1, 4)
+        adv.addWidget(self.crf, 1, 5)
+
+        adv.addWidget(self._control_label("Interpolation"), 2, 0)
+        adv.addWidget(self.interpolation, 2, 1)
+        adv.addWidget(self._control_label("Interp scale"), 2, 2)
+        adv.addWidget(self.interpolation_scale, 2, 3)
+        adv.addWidget(self._control_label("Tile / GPU"), 2, 4)
+        tile_gpu = QHBoxLayout()
+        tile_gpu.setSpacing(6)
+        tile_gpu.addWidget(self.tile_size)
+        tile_gpu.addWidget(self.gpu_id)
+        adv.addLayout(tile_gpu, 2, 5)
+
+        adv.addWidget(self._control_label("Target"), 3, 0)
+        adv.addWidget(self.target, 3, 1)
+        adv.addWidget(self.deband, 3, 2, 1, 2)
+        out_row = QHBoxLayout()
+        out_row.addWidget(self.output_edit, 1)
+        out_row.addWidget(self.output_button)
+        adv.addLayout(out_row, 3, 4, 1, 2)
+
+        root.addWidget(self.advanced_drawer)
+
+        # --- Progress + Status ---
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         root.addWidget(self.progress)
-        self.status = QLabel("Ready")
+
+        self.status = QLabel("Ready · 待機中")
         self.status.setObjectName("status")
         root.addWidget(self.status)
 
+        # --- Bottom bar: Engine badge + Fix + Open + Primary Upscale ---
         bottom = QHBoxLayout()
+        bottom.setSpacing(10)
+
+        self.engine_badge = QLabel("Checking AI engine...")
+        self.engine_badge.setObjectName("badgeWarn")
+        self.fix_button = QPushButton("Check / Fix")
+        self.fix_button.clicked.connect(self.run_doctor_dialog)
+
         self.open_output_button = QPushButton("Open result")
         self.open_output_button.setEnabled(False)
         self.open_output_button.clicked.connect(self.open_output)
         self.open_folder_button = QPushButton("Open folder")
         self.open_folder_button.setEnabled(False)
         self.open_folder_button.clicked.connect(self.open_folder)
+
+        self.run_button = QPushButton("Upscale")
+        self.run_button.setObjectName("primary")
+        self.run_button.clicked.connect(self.start_upscale)
+
+        bottom.addWidget(self.engine_badge)
+        bottom.addWidget(self.fix_button)
+        bottom.addStretch()
         bottom.addWidget(self.open_output_button)
         bottom.addWidget(self.open_folder_button)
-        bottom.addStretch()
+        bottom.addWidget(self.run_button)
         root.addLayout(bottom)
 
+        self.set_target_height(1080)
         self.setCentralWidget(central)
 
     def _control_label(self, text: str) -> QLabel:
         label = QLabel(text)
         label.setObjectName("controlLabel")
         return label
+
+    def _toggle_advanced(self, expanded: bool) -> None:
+        self.advanced_drawer.setVisible(expanded)
+
+    def select_preset(self, key: str) -> None:
+        preset = PRESETS_BY_KEY.get(key)
+        if preset is None:
+            return
+        self.active_preset = key
+        if key in self.preset_buttons:
+            self.preset_buttons[key].setChecked(True)
+        self.engine.setCurrentText(preset.engine)
+        self.model.setCurrentText(preset.model)
+        self.scale.setCurrentText("auto" if preset.scale == SCALE_AUTO else str(preset.scale))
+        self.denoise.setCurrentText(preset.denoise)
+        self.deband.setChecked(preset.deband)
+        self.codec.setCurrentText(preset.codec)
+        self.crf.setValue(preset.crf)
+
+    def set_target_height(self, height: int) -> None:
+        self.target.setValue(height)
+        if height in self.resolution_buttons:
+            self.resolution_buttons[height].setChecked(True)
+
+    def refresh_engine_badge(self, *, run_smoke: bool = False) -> None:
+        ready, text, report = detect_engine_status(run_smoke=run_smoke)
+        self._doctor_report = report
+        self.engine_badge.setText(text)
+        self.engine_badge.setObjectName("badgeReady" if ready else "badgeWarn")
+        self.fix_button.setVisible(not ready or run_smoke)
+        self.style().unpolish(self.engine_badge)
+        self.style().polish(self.engine_badge)
+
+    def run_doctor_dialog(self) -> None:
+        self.refresh_engine_badge(run_smoke=True)
+        QMessageBox.information(
+            self,
+            "AI Engine Diagnostics",
+            self._doctor_report or self.engine_badge.text(),
+        )
 
     def _apply_theme(self) -> None:
         self.set_theme(self.theme_mode)
@@ -181,6 +398,7 @@ class ReescaleMainWindow(QMainWindow):
             load_icon("sun" if self.theme_mode == "dark" else "moon", tokens.text)
         )
         self.source_button.setIcon(load_icon("upload", tokens.text))
+        self.advanced_toggle.setIcon(load_icon("sliders", tokens.text))
         self.run_button.setIcon(load_icon("play", tokens.accent_text))
         self.open_folder_button.setIcon(load_icon("folder", tokens.text))
 
@@ -203,6 +421,23 @@ class ReescaleMainWindow(QMainWindow):
         output = path.with_name(f"{path.stem}_upscaled.mkv")
         self.output_path = output
         self.output_edit.setText(str(output))
+        self.file_name_label.setText(path.name)
+        self.zone1_stack.setCurrentIndex(1)
+
+        info = self._probe_source(path)
+        self.media_info = info
+        if info is not None:
+            bitrate = f" · {info.bitrate_kbps} kb/s" if info.bitrate_kbps is not None else ""
+            self.file_meta_label.setText(
+                f"{info.width}×{info.height} · {info.fps:.2f} fps{bitrate} · {info.codec}"
+            )
+            self.verdict_chip.setText(source_verdict(info))
+            self.verdict_chip.setVisible(True)
+            self.select_preset(recommended_preset(info))
+        else:
+            self.file_meta_label.setText(str(path.parent))
+            self.verdict_chip.setVisible(False)
+
         preview = self._extract_preview(path)
         if preview is not None:
             pixmap = QPixmap(str(preview))
@@ -214,6 +449,15 @@ class ReescaleMainWindow(QMainWindow):
                         Qt.TransformationMode.SmoothTransformation,
                     )
                 )
+
+    def _probe_source(self, media: Path) -> MediaInfo | None:
+        ffprobe = PathToolLocator().which("ffprobe")
+        if ffprobe is None:
+            return None
+        try:
+            return FFprobeAdapter(SubprocessRunner(), ffprobe).read(media)
+        except (FFprobeError, OSError):
+            return None
 
     def _extract_preview(self, media: Path) -> Path | None:
         ffmpeg = PathToolLocator().which("ffmpeg")
@@ -251,6 +495,31 @@ class ReescaleMainWindow(QMainWindow):
             self.output_path = Path(path)
             self.output_edit.setText(path)
 
+    def build_job_settings(self) -> JobSettings:
+        """Build an immutable :class:`JobSettings` from the current UI controls."""
+        target_height = self.target.value()
+        if target_height % 2:
+            target_height -= 1
+        scale_text = self.scale.currentText()
+        scale_val = SCALE_AUTO if scale_text == "auto" else int(scale_text)
+        preset = PRESETS_BY_KEY.get(self.active_preset)
+        deinterlace = preset.deinterlace if preset is not None else "auto"
+        return JobSettings(
+            target_height=target_height,
+            engine=self.engine.currentText(),
+            model=self.model.currentText(),
+            scale=scale_val,
+            codec=self.codec.currentText(),
+            crf=self.crf.value(),
+            deinterlace=deinterlace,
+            denoise=self.denoise.currentText(),
+            deband=self.deband.isChecked(),
+            gpu_id=self.gpu_id.value(),
+            tile_size=self.tile_size.value(),
+            interpolation=self.interpolation.currentText(),
+            interpolation_scale=self.interpolation_scale.value(),
+        )
+
     def start_upscale(self) -> None:
         if self.source_path is None:
             QMessageBox.warning(self, "Missing input", "Choose a source video first.")
@@ -259,30 +528,12 @@ class ReescaleMainWindow(QMainWindow):
             QMessageBox.warning(self, "Missing output", "Choose an output file first.")
             return
 
-        settings = JobSettings(
-            target_height=self.target.value(),
-            engine=self.engine.currentText(),
-            scale=SCALE_AUTO,
-            codec=self.codec.currentText(),
-            crf=self.crf.value(),
-            interpolation=self.interpolation.currentText(),
-            interpolation_scale=self.interpolation_scale.value(),
-        )
-        if settings.target_height % 2:
-            settings = JobSettings(
-                target_height=settings.target_height - 1,
-                engine=settings.engine,
-                scale=settings.scale,
-                codec=settings.codec,
-                crf=settings.crf,
-                interpolation=settings.interpolation,
-                interpolation_scale=settings.interpolation_scale,
-            )
+        settings = self.build_job_settings()
 
         self.run_button.setEnabled(False)
         self.open_output_button.setEnabled(False)
         self.progress.setValue(0)
-        self.status.setText("Starting...")
+        self.status.setText("Processing · 処理中")
 
         self.worker_thread = QThread(self)
         self.worker = UpscaleWorker(
@@ -303,7 +554,7 @@ class ReescaleMainWindow(QMainWindow):
 
     def _set_progress(self, percent: int, message: str) -> None:
         self.progress.setValue(percent)
-        self.status.setText(message)
+        self.status.setText(f"{message} · 処理中")
 
     def _set_result_preview(self, frame: str) -> None:
         pixmap = QPixmap(frame)
@@ -318,7 +569,7 @@ class ReescaleMainWindow(QMainWindow):
 
     def _job_succeeded(self, output: str) -> None:
         self.progress.setValue(100)
-        self.status.setText("Complete")
+        self.status.setText("Complete · 完了")
         self.output_path = Path(output)
         self.run_button.setEnabled(True)
         self.open_output_button.setEnabled(True)
@@ -329,11 +580,8 @@ class ReescaleMainWindow(QMainWindow):
         if self.worker_thread is not None:
             self.worker_thread.quit()
 
-    def _set_result_preview_from_file(self, path: str) -> None:
-        self._set_result_preview(path)
-
     def _job_failed(self, message: str) -> None:
-        self.status.setText("Failed")
+        self.status.setText("Error · エラー")
         self.run_button.setEnabled(True)
         QMessageBox.critical(self, "Upscale failed", message)
         if self.worker_thread is not None:

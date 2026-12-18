@@ -15,6 +15,7 @@ a = Analysis(
         "reescale_free.gui.app",
         "reescale_free.gui.i18n",
         "reescale_free.gui.icons",
+        "reescale_free.gui.presets",
         "reescale_free.gui.theme",
         "reescale_free.gui.views.main_window",
         "reescale_free.gui.worker",

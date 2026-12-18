@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from reescale_free.domain.models import JobSettings
+from reescale_free.domain.models import JobSettings, MediaInfo, ScanType
 from reescale_free.gui.i18n import CATALOGUES, SUPPORTED_LANGUAGES, tr
+from reescale_free.gui.presets import recommended_preset, source_verdict
 from reescale_free.gui.theme import (
     DARK,
     LIGHT,
@@ -140,5 +141,58 @@ def test_main_window_toggles_between_dark_and_light_themes() -> None:
         assert LIGHT.bg in window.styleSheet()
         window.toggle_theme()
         assert window.theme_mode == "dark"
+    finally:
+        window.close()
+
+
+def test_presets_and_source_verdict_helpers() -> None:
+    compressed = MediaInfo(
+        path=Path("ep.mp4"),
+        width=640,
+        height=360,
+        fps=30.0,
+        duration_s=120.0,
+        codec="h264",
+        pix_fmt="yuv420p",
+        bitrate_kbps=139,
+    )
+    assert recommended_preset(compressed) == "compressed"
+    assert "360p" in source_verdict(compressed)
+    assert "139 kb/s" in source_verdict(compressed)
+
+    dvd = MediaInfo(
+        path=Path("dvd.mkv"),
+        width=720,
+        height=480,
+        fps=29.97,
+        duration_s=120.0,
+        codec="mpeg2video",
+        pix_fmt="yuv420p",
+        scan_type=ScanType.INTERLACED,
+    )
+    assert recommended_preset(dvd) == "dvd"
+
+
+def test_u3_three_zone_layout_presets_resolution_and_advanced_drawer() -> None:
+    _ensure_qapp()
+    from reescale_free.gui import ReescaleMainWindow
+
+    window = ReescaleMainWindow(theme_mode="dark", check_engine=False)
+    try:
+        assert window.zone1_stack.currentIndex() == 0
+        assert window.advanced_drawer.isHidden()
+
+        window.select_preset("compressed")
+        settings = window.build_job_settings()
+        assert settings.denoise == "medium"
+        assert settings.deband is True
+        assert settings.engine == "auto"
+
+        window.set_target_height(2160)
+        assert window.target.value() == 2160
+        assert window.resolution_buttons[2160].isChecked()
+
+        window.advanced_toggle.setChecked(True)
+        assert not window.advanced_drawer.isHidden()
     finally:
         window.close()
