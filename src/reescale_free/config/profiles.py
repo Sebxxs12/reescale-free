@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ..domain.models import JobSettings
+from ..domain.models import ENGINE_AUTO, SCALE_AUTO, JobSettings
 
 try:
     tomllib = importlib.import_module("tomllib")
@@ -22,9 +22,9 @@ class ConfigError(RuntimeError):
 DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
     "dvd-anime": {
         "target_height": 1080,
-        "engine": "realesrgan",
+        "engine": "auto",
         "model": "realesr-animevideov3",
-        "scale": 2,
+        "scale": 0,
         "codec": "libx265",
         "crf": 20,
         "deinterlace": "auto",
@@ -32,9 +32,9 @@ DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
     },
     "web-anime": {
         "target_height": 1080,
-        "engine": "realesrgan",
+        "engine": "auto",
         "model": "realesr-animevideov3",
-        "scale": 2,
+        "scale": 0,
         "codec": "libx265",
         "crf": 18,
         "deinterlace": "off",
@@ -83,9 +83,9 @@ def resolve_settings(
     defaults = dict(DEFAULT_PROFILES.get("quality", {}))
     defaults = {
         "target_height": 1080,
-        "engine": "lanczos",
+        "engine": "auto",
         "model": "realesr-animevideov3",
-        "scale": 2,
+        "scale": 0,
         "codec": "libx265",
         "crf": 20,
         "deinterlace": "auto",
@@ -139,10 +139,10 @@ def merge_profile(
 def _validate_settings(settings: JobSettings) -> JobSettings:
     if settings.target_height < 2 or settings.target_height % 2:
         raise ConfigError("target_height must be an even integer of at least 2")
-    if settings.engine not in {"lanczos", "realesrgan"}:
-        raise ConfigError("engine must be lanczos or realesrgan")
-    if settings.scale not in {2, 3, 4}:
-        raise ConfigError("scale must be 2, 3, or 4")
+    if settings.engine not in {ENGINE_AUTO, "lanczos", "realesrgan"}:
+        raise ConfigError("engine must be auto, lanczos or realesrgan")
+    if settings.scale not in {SCALE_AUTO, 2, 3, 4}:
+        raise ConfigError("scale must be auto (0), 2, 3, or 4")
     if settings.codec not in {"libx264", "libx265"}:
         raise ConfigError("codec must be libx264 or libx265")
     if not 0 <= settings.crf <= 51:

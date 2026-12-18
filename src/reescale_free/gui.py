@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 try:
@@ -39,8 +40,9 @@ from .adapters.rife import RIFEInterpolator
 from .adapters.runner import SubprocessRunner
 from .adapters.state_json import JSONStateStore
 from .adapters.tools import PathToolLocator
+from .app.engine import resolve_engine
 from .app.upscale import upscale_lanczos, upscale_realesrgan
-from .domain.models import JobSettings
+from .domain.models import SCALE_AUTO, JobSettings
 
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
 RIFE_ENV = "REESCALE_RIFE"
@@ -85,7 +87,18 @@ class UpscaleWorker(QObject):
             detector = FFmpegIdetAdapter(runner, ffmpeg)
             builder = FFmpegCommandBuilder(ffmpeg)
 
-            if self.settings.engine == "lanczos":
+            choice = resolve_engine(
+                self.settings.engine,
+                locator,
+                binary_name=REALESRGAN_BINARY,
+                env_var=REALESRGAN_ENV,
+                explicit_path=self.realesrgan_path,
+                env_path=os.environ.get(REALESRGAN_ENV),
+            )
+            self.started.emit(choice.message)
+            self.settings = replace(self.settings, engine=choice.engine)
+
+            if choice.engine == "lanczos":
                 self.progress.emit(10, "Probing and encoding with Lanczos")
                 upscale_lanczos(
                     self.source,
@@ -99,11 +112,7 @@ class UpscaleWorker(QObject):
                 )
                 self.progress.emit(100, "Lanczos encode complete")
             else:
-                realesrgan = (
-                    self.realesrgan_path
-                    or os.environ.get(REALESRGAN_ENV)
-                    or locator.which(REALESRGAN_BINARY)
-                )
+                realesrgan = choice.realesrgan_path
                 if realesrgan is None:
                     raise RuntimeError(
                         f"{REALESRGAN_BINARY} was not found; "
@@ -146,6 +155,7 @@ class UpscaleWorker(QObject):
                     disk_checker=DiskSpaceCheckerAdapter(),
                     progress=report_progress,
                     interpolator=interpolator,
+                    log=self.started.emit,
                 )
                 self.progress.emit(100, "AI upscale complete")
 
@@ -203,7 +213,7 @@ class ReescaleMainWindow(QMainWindow):
 
         controls = QHBoxLayout()
         self.engine = QComboBox()
-        self.engine.addItems(["lanczos", "realesrgan"])
+        self.engine.addItems(["auto", "realesrgan", "lanczos"])
         self.target = QSpinBox()
         self.target.setRange(240, 4320)
         self.target.setValue(1080)
@@ -406,7 +416,7 @@ class ReescaleMainWindow(QMainWindow):
         settings = JobSettings(
             target_height=self.target.value(),
             engine=self.engine.currentText(),
-            scale=2,
+            scale=SCALE_AUTO,
             codec=self.codec.currentText(),
             crf=self.crf.value(),
             interpolation=self.interpolation.currentText(),

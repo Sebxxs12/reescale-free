@@ -63,6 +63,11 @@ class MediaInfo:
     dar: tuple[int, int] = (1, 1)
 
 
+# Sentinels for "decide after looking at the input".
+ENGINE_AUTO = "auto"  # JobSettings.engine: use Real-ESRGAN when installed, else Lanczos
+SCALE_AUTO = 0  # JobSettings.scale: pick the model factor that best fits the target height
+
+
 @dataclass(frozen=True)
 class JobSettings:
     """User-facing options for one upscale job."""

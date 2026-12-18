@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
@@ -32,6 +33,7 @@ from .app.batch import (
     format_batch_summary,
 )
 from .app.doctor import format_report, run_doctor
+from .app.engine import resolve_engine
 from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
 from .app.quality import (
     QualityError,
@@ -41,7 +43,7 @@ from .app.quality import (
 )
 from .app.upscale import UpscaleError, upscale_lanczos, upscale_realesrgan
 from .config.profiles import ConfigError, resolve_settings
-from .domain.models import JobSettings
+from .domain.models import ENGINE_AUTO, SCALE_AUTO, JobSettings
 
 PROG = "reescale-free"
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
@@ -59,6 +61,19 @@ SUBCOMMANDS: dict[str, tuple[str, int]] = {
     "gui": ("Open the desktop upscaler window", 10),
 }
 IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch", "compare", "gui"})
+
+
+def _scale_arg(value: str) -> int:
+    """Parse ``--scale``: ``auto`` or one of the model factors 2, 3, 4."""
+    if value == "auto":
+        return SCALE_AUTO
+    try:
+        scale = int(value)
+    except ValueError:
+        scale = 0
+    if scale not in (2, 3, 4):
+        raise argparse.ArgumentTypeError("scale must be auto, 2, 3 or 4")
+    return scale
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -84,9 +99,12 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("-o", "--output", required=True, type=Path, help="output video")
             command.add_argument(
                 "--engine",
-                choices=("realesrgan", "lanczos"),
-                default="lanczos",
-                help="upscaling engine (default: lanczos)",
+                choices=(ENGINE_AUTO, "realesrgan", "lanczos"),
+                default=ENGINE_AUTO,
+                help=(
+                    "upscaling engine (default: auto = Real-ESRGAN if installed, otherwise "
+                    "Lanczos, which only resizes and adds no detail)"
+                ),
             )
             command.add_argument(
                 "--realesrgan-path",
@@ -101,10 +119,13 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument(
                 "--scale",
-                type=int,
-                choices=(2, 3, 4),
-                default=2,
-                help="Real-ESRGAN model scale (default: 2)",
+                type=_scale_arg,
+                default=SCALE_AUTO,
+                metavar="{auto,2,3,4}",
+                help=(
+                    "Real-ESRGAN model scale (default: auto = smallest factor that reaches "
+                    "the target height, e.g. 3 for a 360p source going to 1080p)"
+                ),
             )
             command.add_argument("--gpu", type=int, default=0, help="Real-ESRGAN GPU id")
             command.add_argument(
@@ -206,13 +227,19 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--config", type=Path, help="TOML configuration file")
             command.add_argument(
                 "--engine",
-                choices=("realesrgan", "lanczos"),
+                choices=(ENGINE_AUTO, "realesrgan", "lanczos"),
                 default=None,
-                help="upscaling engine",
+                help="upscaling engine (auto uses Real-ESRGAN when installed)",
             )
             command.add_argument("--target", type=int, default=None, help="output height")
             command.add_argument("--model", default=None, help="Real-ESRGAN model")
-            command.add_argument("--scale", type=int, choices=(2, 3, 4), default=None)
+            command.add_argument(
+                "--scale",
+                type=_scale_arg,
+                default=None,
+                metavar="{auto,2,3,4}",
+                help="Real-ESRGAN model scale (auto fits the target height)",
+            )
             command.add_argument("--gpu", type=int, default=None, help="GPU id")
             command.add_argument("--tile-size", type=int, default=None)
             command.add_argument(
@@ -302,9 +329,18 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
         ffmpeg = locator.which("ffmpeg")
         if ffmpeg is None:
             raise UpscaleError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
+        choice = resolve_engine(
+            args.engine,
+            locator,
+            binary_name=REALESRGAN_BINARY,
+            env_var=REALESRGAN_ENV,
+            explicit_path=args.realesrgan_path,
+            env_path=os.environ.get(REALESRGAN_ENV),
+        )
+        print(choice.message, file=sys.stderr)
         settings = JobSettings(
             target_height=args.target,
-            engine=args.engine,
+            engine=choice.engine,
             model=args.model,
             scale=args.scale,
             codec=args.codec,
@@ -324,7 +360,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
         scan_detector = FFmpegIdetAdapter(runner, ffmpeg)
         command_builder = FFmpegCommandBuilder(ffmpeg)
         commands: tuple[tuple[str, ...], ...]
-        if args.engine == "lanczos":
+        if choice.engine == "lanczos":
             commands = (
                 upscale_lanczos(
                     args.file,
@@ -342,12 +378,12 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
             )
         else:
             if args.preview_start != 0 or args.preview_seconds is not None:
-                raise UpscaleError("preview mode is currently supported only with --engine lanczos")
-            realesrgan = (
-                args.realesrgan_path
-                or os.environ.get(REALESRGAN_ENV)
-                or locator.which(REALESRGAN_BINARY)
-            )
+                raise UpscaleError(
+                    "preview mode works only with the Lanczos engine. To try the AI engine on "
+                    "a short clip, cut a sample first, for example: "
+                    "ffmpeg -ss 00:00:10 -t 10 -i input.mp4 -c copy sample.mp4"
+                )
+            realesrgan = choice.realesrgan_path
             if realesrgan is None:
                 raise UpscaleError(
                     f"{REALESRGAN_BINARY} was not found on PATH; "
@@ -390,6 +426,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                 disk_checker=DiskSpaceCheckerAdapter(),
                 progress=report_progress,
                 interpolator=interpolator,
+                log=lambda message: print(message, file=sys.stderr),
             )
     except (
         OSError,
@@ -450,18 +487,22 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         if ffmpeg is None:
             raise BatchError("ffmpeg was not found on PATH; run `reescale-free doctor` for help.")
 
-        realesrgan: str | None = None
-        if settings.engine == "realesrgan":
-            realesrgan = (
-                args.realesrgan_path
-                or os.environ.get(REALESRGAN_ENV)
-                or locator.which(REALESRGAN_BINARY)
+        choice = resolve_engine(
+            settings.engine,
+            locator,
+            binary_name=REALESRGAN_BINARY,
+            env_var=REALESRGAN_ENV,
+            explicit_path=args.realesrgan_path,
+            env_path=os.environ.get(REALESRGAN_ENV),
+        )
+        print(choice.message, file=sys.stderr)
+        settings = replace(settings, engine=choice.engine)
+        realesrgan = choice.realesrgan_path
+        if settings.engine == "realesrgan" and realesrgan is None:
+            raise BatchError(
+                f"{REALESRGAN_BINARY} was not found on PATH; "
+                f"use --realesrgan-path or set {REALESRGAN_ENV}."
             )
-            if realesrgan is None:
-                raise BatchError(
-                    f"{REALESRGAN_BINARY} was not found on PATH; "
-                    f"use --realesrgan-path or set {REALESRGAN_ENV}."
-                )
 
         reader = FFprobeAdapter(runner, ffprobe)
         detector = FFmpegIdetAdapter(runner, ffmpeg)

@@ -6,12 +6,12 @@ import hashlib
 import json
 import math
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
-from ..domain.aspect import target_dimensions
+from ..domain.aspect import auto_model_scale, target_dimensions
 from ..domain.filters import choose_filter_chain, processed_frame_rate
-from ..domain.models import JobSettings
+from ..domain.models import SCALE_AUTO, JobSettings
 from ..ports import (
     CommandRunner,
     DiskSpaceChecker,
@@ -84,12 +84,27 @@ def upscale_realesrgan(
     disk_checker: DiskSpaceChecker | None = None,
     progress: Callable[[int, int], None] | None = None,
     interpolator: FrameInterpolator | None = None,
+    log: Callable[[str], None] | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     """Extract, upscale, fit and encode a video using Real-ESRGAN."""
     if settings.engine != "realesrgan":
         raise UpscaleError("the Real-ESRGAN pipeline requires the realesrgan engine")
     _validate_output(input_path, output_path, force=force)
     media_info = probe_media(input_path, reader, scan_detector)
+
+    if settings.scale == SCALE_AUTO:
+        # Only the animevideov3 model has x2/x3/x4 variants; the x4plus family is x4 only.
+        supported = (2, 3, 4) if settings.model == "realesr-animevideov3" else (4,)
+        try:
+            chosen = auto_model_scale(media_info.height, settings.target_height, supported)
+        except ValueError as exc:
+            raise UpscaleError(str(exc)) from exc
+        settings = replace(settings, scale=chosen)
+        if log is not None:
+            log(
+                f"Scale: auto -> {chosen}x "
+                f"({media_info.width}x{media_info.height} source, {settings.target_height}p target)"
+            )
 
     try:
         filters = choose_filter_chain(
