@@ -321,6 +321,17 @@ class ReescaleMainWindow(QMainWindow):
         self.gpu_id = QSpinBox()
         self.gpu_id.setRange(0, 16)
         self.gpu_id.setValue(0)
+        self.frame_format = QComboBox()
+        self.frame_format.addItems(["jpg", "png"])
+        self.frame_format.setToolTip(
+            "jpg is ~67% faster on disk with minimal loss; png is lossless"
+        )
+        self.chunk_size = QSpinBox()
+        self.chunk_size.setRange(50, 2000)
+        self.chunk_size.setSingleStep(50)
+        self.chunk_size.setValue(250)
+        self.dedup = QCheckBox("Skip duplicate frames (faster on anime)")
+        self.dedup.setChecked(True)
         self.output_edit = QLineEdit()
         self.output_edit.setPlaceholderText("Output file...")
         self.output_edit.setReadOnly(True)
@@ -354,13 +365,36 @@ class ReescaleMainWindow(QMainWindow):
 
         adv.addWidget(self._control_label("Target"), 3, 0)
         adv.addWidget(self.target, 3, 1)
-        adv.addWidget(self.deband, 3, 2, 1, 2)
+        adv.addWidget(self._control_label("Temp format"), 3, 2)
+        adv.addWidget(self.frame_format, 3, 3)
+        adv.addWidget(self._control_label("Chunk frames"), 3, 4)
+        adv.addWidget(self.chunk_size, 3, 5)
+
+        adv.addWidget(self.deband, 4, 0, 1, 2)
+        adv.addWidget(self.dedup, 4, 2, 1, 2)
         out_row = QHBoxLayout()
         out_row.addWidget(self.output_edit, 1)
         out_row.addWidget(self.output_button)
-        adv.addLayout(out_row, 3, 4, 1, 2)
+        adv.addLayout(out_row, 4, 4, 1, 2)
 
         root.addWidget(self.advanced_drawer)
+
+        # --- Visual step-by-step pipeline indicator ---
+        step_row = QHBoxLayout()
+        step_row.setSpacing(8)
+        self.step_chips: dict[str, QLabel] = {}
+        for key, label in (
+            ("extract", "1. Extract"),
+            ("upscale", "2. AI Upscale"),
+            ("encode", "3. Encode"),
+            ("concat", "4. Merge"),
+        ):
+            chip = QLabel(label)
+            chip.setObjectName("chip")
+            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.step_chips[key] = chip
+            step_row.addWidget(chip, 1)
+        root.addLayout(step_row)
 
         # --- Progress + Status ---
         self.progress = QProgressBar()
@@ -493,6 +527,28 @@ class ReescaleMainWindow(QMainWindow):
         for preset in UI_PRESETS:
             label = preset.label_es if self.lang == "es" else preset.label_en
             self.preset_buttons[preset.key].setText(label)
+        step_labels = (
+            {
+                "extract": "1. Extraer",
+                "upscale": "2. Reescalar IA",
+                "encode": "3. Codificar",
+                "concat": "4. Unir",
+            }
+            if self.lang == "es"
+            else {
+                "extract": "1. Extract",
+                "upscale": "2. AI Upscale",
+                "encode": "3. Encode",
+                "concat": "4. Merge",
+            }
+        )
+        for key, text in step_labels.items():
+            self.step_chips[key].setText(text)
+        self.dedup.setText(
+            "Saltar frames repetidos (más rápido en anime)"
+            if self.lang == "es"
+            else "Skip duplicate frames (faster on anime)"
+        )
         if self.media_info is not None:
             self.verdict_chip.setText(source_verdict(self.media_info, lang=self.lang))
         if self.worker_thread is None or not self.worker_thread.isRunning():
@@ -700,6 +756,9 @@ class ReescaleMainWindow(QMainWindow):
             deband=self.deband.isChecked(),
             gpu_id=self.gpu_id.value(),
             tile_size=self.tile_size.value(),
+            frame_format=self.frame_format.currentText(),
+            chunk_size=self.chunk_size.value(),
+            dedup=self.dedup.isChecked(),
             interpolation=self.interpolation.currentText(),
             interpolation_scale=self.interpolation_scale.value(),
         )
@@ -730,11 +789,27 @@ class ReescaleMainWindow(QMainWindow):
         self.worker.moveToThread(self.worker_thread)
         self.worker_thread.started.connect(self.worker.run)
         self.worker.started.connect(self.status.setText)
+        self.worker.stage.connect(self._set_stage)
         self.worker.progress.connect(self._set_progress)
         self.worker.preview.connect(self._set_result_preview)
         self.worker.succeeded.connect(self._job_succeeded)
         self.worker.failed.connect(self._job_failed)
         self.worker_thread.start()
+
+    def _set_stage(self, active_key: str, detail: str) -> None:
+        order = ("extract", "upscale", "encode", "concat")
+        active_idx = order.index(active_key) if active_key in order else -1
+        for idx, key in enumerate(order):
+            chip = self.step_chips[key]
+            if idx == active_idx:
+                chip.setObjectName("stepActive")
+            elif idx < active_idx:
+                chip.setObjectName("stepDone")
+            else:
+                chip.setObjectName("chip")
+            self.style().unpolish(chip)
+            self.style().polish(chip)
+        self.status.setText(f"{detail} · 処理中")
 
     def _set_progress(self, percent: int, message: str) -> None:
         self.progress.setValue(percent)
@@ -749,7 +824,11 @@ class ReescaleMainWindow(QMainWindow):
 
     def _job_succeeded(self, output: str) -> None:
         self.progress.setValue(100)
-        self.status.setText("Complete · 完了")
+        for chip in self.step_chips.values():
+            chip.setObjectName("stepDone")
+            self.style().unpolish(chip)
+            self.style().polish(chip)
+        self.status.setText(tr("status.complete", self.lang))
         self.output_path = Path(output)
         self.run_button.setEnabled(True)
         self.open_output_button.setEnabled(True)

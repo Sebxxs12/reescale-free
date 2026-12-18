@@ -253,5 +253,15 @@ def test_u5_u6_u7_language_toggle_mascot_and_queue(tmp_path: Path) -> None:
         window.remove_selected_queue_item()
         assert len(window.queue_paths) == 1
         assert window.queue_panel.isHidden()
+
+        # Verify optimal RTX 4060 advanced defaults and visual 4-step indicator
+        settings = window.build_job_settings()
+        assert settings.frame_format == "jpg"
+        assert settings.chunk_size == 250
+        assert settings.dedup is True
+        window._set_stage("upscale", "AI upscaling chunk 1/4")
+        assert window.step_chips["extract"].objectName() == "stepDone"
+        assert window.step_chips["upscale"].objectName() == "stepActive"
+        assert window.step_chips["encode"].objectName() == "chip"
     finally:
         window.close()

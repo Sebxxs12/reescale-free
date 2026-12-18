@@ -164,6 +164,11 @@ def build_parser() -> argparse.ArgumentParser:
                 help="frames to process per resumable chunk (default: 1000)",
             )
             command.add_argument(
+                "--dedup",
+                action="store_true",
+                help="skip upscaling byte-identical frames within each chunk (faster on anime)",
+            )
+            command.add_argument(
                 "--resume",
                 action="store_true",
                 help="continue from a matching .reescale_state.json state",
@@ -471,6 +476,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
             tile_size=args.tile_size,
             frame_format=args.frame_format,
             chunk_size=args.chunk_size,
+            dedup=args.dedup,
             interpolation=args.interpolation,
             interpolation_scale=args.interpolation_scale,
             rife_model=args.rife_model,

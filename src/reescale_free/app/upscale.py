@@ -86,6 +86,7 @@ def upscale_realesrgan(
     state_store: StateStore | None = None,
     disk_checker: DiskSpaceChecker | None = None,
     progress: Callable[[int, int], None] | None = None,
+    stage: Callable[[str, int, int, str], None] | None = None,
     interpolator: FrameInterpolator | None = None,
     log: Callable[[str], None] | None = None,
     preview_start: float = 0,
@@ -261,6 +262,13 @@ def upscale_realesrgan(
         _clear_directory(interpolated_output)
 
         frame_pattern = chunk_input / f"frame_%08d.{settings.frame_format}"
+        if stage is not None:
+            stage(
+                "extract",
+                chunk_index + 1,
+                chunk_count,
+                f"Extracting chunk {chunk_index + 1}/{chunk_count}",
+            )
         extraction_command = command_builder.build_extract_frames(
             input_path,
             frame_pattern,
@@ -285,17 +293,37 @@ def upscale_realesrgan(
                 f"FFmpeg extracted {len(input_files)} frames; expected {frame_count}"
             )
 
-        engine.upscale_frames(chunk_input, chunk_output, settings)
-        source_output_files = _frame_files(chunk_output, settings.frame_format)
-        if len(source_output_files) != len(input_files):
-            raise UpscaleError(
-                f"Real-ESRGAN produced {len(source_output_files)} frames; "
-                f"expected {len(input_files)}"
+        if settings.dedup:
+            source_output_files = _upscale_deduplicated(
+                chunk_dir,
+                chunk_output,
+                input_files,
+                engine=engine,
+                settings=settings,
+                chunk_index=chunk_index,
+                chunk_count=chunk_count,
+                stage=stage,
+                log=log,
             )
-        if tuple(path.name for path in source_output_files) != tuple(
-            path.name for path in input_files
-        ):
-            raise UpscaleError("Real-ESRGAN output frame names do not match the input frames")
+        else:
+            if stage is not None:
+                stage(
+                    "upscale",
+                    chunk_index + 1,
+                    chunk_count,
+                    f"AI upscaling chunk {chunk_index + 1}/{chunk_count} ({len(input_files)} frames)",
+                )
+            engine.upscale_frames(chunk_input, chunk_output, settings)
+            source_output_files = _frame_files(chunk_output, settings.frame_format)
+            if len(source_output_files) != len(input_files):
+                raise UpscaleError(
+                    f"Real-ESRGAN produced {len(source_output_files)} frames; "
+                    f"expected {len(input_files)}"
+                )
+            if tuple(path.name for path in source_output_files) != tuple(
+                path.name for path in input_files
+            ):
+                raise UpscaleError("Real-ESRGAN output frame names do not match the input frames")
 
         if settings.interpolation == "rife":
             if interpolator is None:
@@ -336,6 +364,13 @@ def upscale_realesrgan(
                 pass
 
         chunk_pattern = encoded_frames_dir / f"frame_%08d.{settings.frame_format}"
+        if stage is not None:
+            stage(
+                "encode",
+                chunk_index + 1,
+                chunk_count,
+                f"Encoding chunk {chunk_index + 1}/{chunk_count}",
+            )
         if chunk_count == 1:
             final_command = command_builder.build_from_frames(
                 chunk_pattern,
@@ -385,6 +420,8 @@ def upscale_realesrgan(
             )
 
     if chunk_count > 1:
+        if stage is not None:
+            stage("concat", chunk_count, chunk_count, f"Merging {len(segment_paths)} chunks")
         if not segment_paths:
             raise UpscaleError("no encoded chunks were produced")
         concat_list = workspace / "concat.txt"
@@ -523,6 +560,75 @@ def _clear_directory(directory: Path) -> None:
             child.rmdir()
         else:
             child.unlink(missing_ok=True)
+
+
+def _upscale_deduplicated(
+    chunk_dir: Path,
+    chunk_output: Path,
+    input_files: tuple[Path, ...],
+    *,
+    engine: UpscaleEngine,
+    settings: JobSettings,
+    chunk_index: int,
+    chunk_count: int,
+    stage: Callable[[str, int, int, str], None] | None = None,
+    log: Callable[[str], None] | None = None,
+) -> tuple[Path, ...]:
+    """Upscale only byte-unique frames in a chunk and mirror duplicates into ``chunk_output``."""
+    unique_in = chunk_dir / "unique_in"
+    unique_out = chunk_dir / "unique_out"
+    unique_in.mkdir(parents=True, exist_ok=True)
+    unique_out.mkdir(parents=True, exist_ok=True)
+    _clear_directory(unique_in)
+    _clear_directory(unique_out)
+
+    digest_to_name: dict[bytes, str] = {}
+    frame_mapping: list[tuple[Path, str]] = []
+    unique_index = 0
+    for src_path in input_files:
+        digest = hashlib.blake2b(src_path.read_bytes(), digest_size=16).digest()
+        rep_name = digest_to_name.get(digest)
+        if rep_name is None:
+            rep_name = f"frame_{unique_index:08d}.{settings.frame_format}"
+            digest_to_name[digest] = rep_name
+            _link_or_copy(src_path, unique_in / rep_name)
+            unique_index += 1
+        frame_mapping.append((src_path, rep_name))
+
+    skipped = len(input_files) - unique_index
+    if log is not None and skipped > 0:
+        pct = skipped * 100 / len(input_files)
+        log(
+            f"Dedup chunk {chunk_index + 1}/{chunk_count}: "
+            f"{unique_index}/{len(input_files)} unique ({pct:.0f}% skipped)"
+        )
+    if stage is not None:
+        stage(
+            "upscale",
+            chunk_index + 1,
+            chunk_count,
+            f"AI upscaling chunk {chunk_index + 1}/{chunk_count} "
+            f"({unique_index}/{len(input_files)} unique)",
+        )
+
+    engine.upscale_frames(unique_in, unique_out, settings)
+    produced = _frame_files(unique_out, settings.frame_format)
+    if len(produced) != unique_index:
+        raise UpscaleError(f"Real-ESRGAN produced {len(produced)} frames; expected {unique_index}")
+
+    reconstructed: list[Path] = []
+    for src_path, rep_name in frame_mapping:
+        dst_path = chunk_output / src_path.name
+        _link_or_copy(unique_out / rep_name, dst_path)
+        reconstructed.append(dst_path)
+    return tuple(reconstructed)
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    try:
+        dst.hardlink_to(src)
+    except OSError:
+        dst.write_bytes(src.read_bytes())
 
 
 def _frame_files(directory: Path, frame_format: str) -> tuple[Path, ...]:
