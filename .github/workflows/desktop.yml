@@ -20,7 +20,10 @@ jobs:
           cache: pip
       - run: python -m pip install -e ".[gui,packaging]"
       - run: pyinstaller reescale_free.spec
+      - run: pyinstaller reescale_free_setup.spec
       - uses: actions/upload-artifact@v4
         with:
           name: reescale-free-windows
-          path: dist/reescale-free.exe
+          path: |
+            dist/reescale-free.exe
+            dist/reescale-free-Setup.exe

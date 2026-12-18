@@ -265,3 +265,34 @@ def test_u5_u6_u7_language_toggle_mascot_and_queue(tmp_path: Path) -> None:
         assert window.step_chips["encode"].objectName() == "chip"
     finally:
         window.close()
+
+
+def test_app_ico_bgm_synthesizer_and_setup_wizard_offscreen(tmp_path: Path) -> None:
+    import wave
+
+    from reescale_free.gui.bgm import SAMPLE_RATE, synthesize_sakura_loop_wav
+
+    ico = Path("src/reescale_free/gui/assets/icons/app-icon.ico")
+    assert ico.is_file()
+    raw = ico.read_bytes()
+    assert raw[:4] == b"\x00\x00\x01\x00"  # valid Windows ICO header
+
+    wav_path = synthesize_sakura_loop_wav(tmp_path / "bgm.wav")
+    assert wav_path.is_file()
+    with wave.open(str(wav_path), "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getsampwidth() == 2
+        assert wf.getframerate() == SAMPLE_RATE
+        assert wf.getnframes() > SAMPLE_RATE * 10
+
+    _ensure_qapp()
+    from reescale_free.gui.setup_wizard import SetupWizardWindow
+
+    wizard = SetupWizardWindow(autoplay_bgm=False)
+    try:
+        assert not wizard.windowIcon().isNull()
+        assert wizard.chk_desktop.isChecked()
+        wizard.toggle_bgm()
+        assert wizard.bgm.is_muted
+    finally:
+        wizard.close()
