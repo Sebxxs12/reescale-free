@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import __version__
 from .adapters.disk import DiskSpaceChecker as DiskSpaceCheckerAdapter
+from .adapters.downloader import UrllibFileDownloader
 from .adapters.ffmpeg import (
     FFmpegCommandBuilder,
     FFmpegCommandError,
@@ -40,6 +41,7 @@ from .app.batch import (
 )
 from .app.doctor import format_report, run_doctor
 from .app.engine import resolve_engine
+from .app.installer import InstallError, install_realesrgan
 from .app.lab import LabError, run_lab
 from .app.probe import ProbeError, format_media_info, media_info_to_dict, probe_media
 from .app.quality import (
@@ -49,6 +51,7 @@ from .app.quality import (
     run_quality_command,
 )
 from .app.upscale import UpscaleError, upscale_lanczos, upscale_realesrgan
+from .config.engines import realesrgan_release_for
 from .config.profiles import ConfigError, resolve_settings
 from .domain.lab import parse_crop, parse_variants
 from .domain.models import ENGINE_AUTO, SCALE_AUTO, JobSettings
@@ -67,9 +70,12 @@ SUBCOMMANDS: dict[str, tuple[str, int]] = {
     "batch": ("Upscale every file in a folder", 7),
     "compare": ("Compare two videos", 8),
     "lab": ("Render a synchronized zoomed A/B comparison across variants", 8),
+    "install-engine": ("Download and verify the official Real-ESRGAN AI engine", 8),
     "gui": ("Open the desktop upscaler window", 10),
 }
-IMPLEMENTED = frozenset({"doctor", "probe", "upscale", "batch", "compare", "lab", "gui"})
+IMPLEMENTED = frozenset(
+    {"doctor", "probe", "upscale", "batch", "compare", "lab", "install-engine", "gui"}
+)
 
 
 def _scale_arg(value: str) -> int:
@@ -396,6 +402,19 @@ def build_parser() -> argparse.ArgumentParser:
                 "--realesrgan-path",
                 metavar="PATH",
                 help=f"path to {REALESRGAN_BINARY} (or set {REALESRGAN_ENV})",
+            )
+        elif name == "install-engine":
+            command.add_argument(
+                "-y",
+                "--yes",
+                action="store_true",
+                help="skip interactive confirmation prompt",
+            )
+            command.add_argument(
+                "--dest",
+                type=Path,
+                default=None,
+                help="destination folder (default: user data dir searched automatically)",
             )
     return parser
 
@@ -805,6 +824,58 @@ def _cmd_lab(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_install_engine(args: argparse.Namespace) -> int:
+    try:
+        release = realesrgan_release_for(sys.platform)
+    except ValueError as exc:
+        print(f"install-engine: {exc}", file=sys.stderr)
+        return 1
+
+    default_dir = engine_dir(REALESRGAN_BINARY)
+    dest = args.dest or default_dir
+    if dest is None:
+        print("install-engine: could not determine user data directory", file=sys.stderr)
+        return 1
+
+    size_mib = release.size_bytes / (1024 * 1024)
+    print(f"Engine:      {release.name} {release.version} ({release.platform})")
+    print(f"URL:         {release.url}")
+    print(f"Size:        {size_mib:.1f} MiB ({release.size_bytes:,} bytes)")
+    print(f"SHA-256:     {release.sha256}")
+    print(f"Destination: {dest}")
+
+    if not args.yes:
+        try:
+            answer = input("Proceed with download and installation? [y/N]: ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in {"y", "yes", "s", "si", "sí"}:
+            print("Cancelled.")
+            return 0
+
+    def report(done: int, total: int) -> None:
+        expected = total or release.size_bytes
+        pct = min(100, round(done * 100 / max(expected, 1)))
+        print(f"\rDownloading: {pct:3d}% ({done / 1024 / 1024:.1f} MiB)", end="", file=sys.stderr)
+
+    try:
+        exe_path = install_realesrgan(
+            release,
+            dest,
+            downloader=UrllibFileDownloader(),
+            progress=report,
+        )
+    except InstallError as exc:
+        print(file=sys.stderr)
+        print(f"install-engine: {exc}", file=sys.stderr)
+        return 1
+
+    print(file=sys.stderr)
+    print(f"Installed: {exe_path}")
+    print("Run `reescale-free doctor` to verify GPU acceleration.")
+    return 0
+
+
 def format_command(command: Sequence[str]) -> str:
     """Render a command for display without using it for process execution."""
     if os.name == "nt":
@@ -832,6 +903,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_compare(args)
     if args.command == "lab":
         return _cmd_lab(args)
+    if args.command == "install-engine":
+        return _cmd_install_engine(args)
     if args.command == "gui":
         try:
             from .gui import main as gui_main

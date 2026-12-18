@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 try:
-    from PySide6.QtCore import QSettings, Qt, QThread, QUrl
+    from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl
     from PySide6.QtGui import QCloseEvent, QDesktopServices, QDragEnterEvent, QDropEvent, QPixmap
     from PySide6.QtWidgets import (
         QButtonGroup,
@@ -39,6 +39,7 @@ except ImportError as exc:  # pragma: no cover - optional GUI dependency
 from ...adapters.ffprobe import FFprobeAdapter, FFprobeError
 from ...adapters.runner import SubprocessRunner
 from ...adapters.tools import PathToolLocator
+from ...config.engines import realesrgan_release_for
 from ...domain.models import SCALE_AUTO, JobSettings, MediaInfo
 from ..i18n import tr
 from ..icons import app_icon, load_icon, load_pixmap
@@ -51,7 +52,13 @@ from ..presets import (
 )
 from ..theme import build_qss, get_tokens, load_fonts, resolve_theme_mode
 from ..widgets.split_viewer import SplitCompareWidget
-from ..worker import PreviewFrameWorker, UpscaleWorker, detect_engine_status
+from ..worker import (
+    PreviewFrameWorker,
+    SetupWorker,
+    UpscaleWorker,
+    detect_engine_status,
+    detect_missing_dependencies,
+)
 
 
 class ReescaleMainWindow(QMainWindow):
@@ -74,6 +81,8 @@ class ReescaleMainWindow(QMainWindow):
         self.worker: UpscaleWorker | None = None
         self.preview_thread: QThread | None = None
         self.preview_worker: PreviewFrameWorker | None = None
+        self.setup_thread: QThread | None = None
+        self.setup_worker: SetupWorker | None = None
         self.queue_paths: list[Path] = []
         self._queue_index: int = -1
         self._last_folder: str = ""
@@ -91,6 +100,7 @@ class ReescaleMainWindow(QMainWindow):
         self.set_theme(self.theme_mode)
         if check_engine:
             self.refresh_engine_badge(run_smoke=False)
+            QTimer.singleShot(350, self._check_first_run_setup)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -475,12 +485,96 @@ class ReescaleMainWindow(QMainWindow):
         self.style().polish(self.engine_badge)
 
     def run_doctor_dialog(self) -> None:
+        missing_ffmpeg, missing_ai = detect_missing_dependencies()
+        if missing_ffmpeg or missing_ai:
+            self._prompt_auto_setup(missing_ffmpeg=missing_ffmpeg, missing_ai=missing_ai)
+            return
         self.refresh_engine_badge(run_smoke=True)
         QMessageBox.information(
             self,
             "AI Engine Diagnostics",
             self._doctor_report or self.engine_badge.text(),
         )
+
+    def _check_first_run_setup(self) -> None:
+        missing_ffmpeg, missing_ai = detect_missing_dependencies()
+        if missing_ffmpeg or missing_ai:
+            self._prompt_auto_setup(missing_ffmpeg=missing_ffmpeg, missing_ai=missing_ai)
+
+    def _prompt_auto_setup(self, *, missing_ffmpeg: bool, missing_ai: bool) -> None:
+        items: list[str] = []
+        if missing_ffmpeg:
+            items.append("• FFmpeg (via winget: Gyan.FFmpeg)")
+        if missing_ai:
+            try:
+                rel = realesrgan_release_for(sys.platform)
+                size_mb = rel.size_bytes / (1024 * 1024)
+                items.append(
+                    f"• Real-ESRGAN + anime models ({rel.version}, {size_mb:.1f} MiB)\n  {rel.url}"
+                )
+            except ValueError:
+                items.append("• Real-ESRGAN ncnn-vulkan + models")
+
+        if self.lang == "es":
+            title = "Configuración inicial automática"
+            body = (
+                "Faltan componentes para reescalar con IA:\n\n"
+                + "\n".join(items)
+                + "\n\n¿Descargar e instalar automáticamente ahora (con verificación SHA-256)?"
+            )
+        else:
+            title = "Automatic first-run setup"
+            body = (
+                "Missing components required for AI upscaling:\n\n"
+                + "\n".join(items)
+                + "\n\nDownload and install them automatically now (SHA-256 verified)?"
+            )
+
+        reply = QMessageBox.question(
+            self,
+            title,
+            body,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._start_auto_setup(install_ffmpeg=missing_ffmpeg, install_ai=missing_ai)
+
+    def _start_auto_setup(self, *, install_ffmpeg: bool, install_ai: bool) -> None:
+        self.run_button.setEnabled(False)
+        self.fix_button.setEnabled(False)
+        self.progress.setValue(0)
+        self.status.setText("Installing components · 処理中")
+        self.setup_thread = QThread(self)
+        self.setup_worker = SetupWorker(install_ffmpeg=install_ffmpeg, install_ai=install_ai)
+        self.setup_worker.moveToThread(self.setup_thread)
+        self.setup_thread.started.connect(self.setup_worker.run)
+        self.setup_worker.progress.connect(self._set_progress)
+        self.setup_worker.succeeded.connect(self._setup_succeeded)
+        self.setup_worker.failed.connect(self._setup_failed)
+        self.setup_thread.start()
+
+    def _setup_succeeded(self, summary: str) -> None:
+        self.run_button.setEnabled(True)
+        self.fix_button.setEnabled(True)
+        self.progress.setValue(100)
+        self.refresh_engine_badge(run_smoke=False)
+        self.status.setText(f"Installed: {summary} · 完了")
+        QMessageBox.information(
+            self,
+            "Setup complete",
+            f"Installed successfully: {summary}.\nYou are ready to upscale with AI.",
+        )
+        if self.setup_thread is not None:
+            self.setup_thread.quit()
+
+    def _setup_failed(self, message: str) -> None:
+        self.run_button.setEnabled(True)
+        self.fix_button.setEnabled(True)
+        self.status.setText("Setup failed · エラー")
+        QMessageBox.warning(self, "Automatic setup failed", message)
+        if self.setup_thread is not None:
+            self.setup_thread.quit()
 
     def _apply_theme(self) -> None:
         self.set_theme(self.theme_mode)

@@ -5,7 +5,7 @@ Adapters implement these; tests replace them with fakes.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Protocol
@@ -170,3 +170,15 @@ class AIEngineDiagnostics(Protocol):
     def smoke_test(self, executable: str, *, gpu_id: int, timeout: float) -> SmokeTestResult:
         """Upscale a tiny generated image and report time, output size and GPU devices."""
         ...
+
+
+class FileDownloader(Protocol):
+    """Downloads a remote HTTPS resource to a local file with TLS verification."""
+
+    def download(
+        self,
+        url: str,
+        destination: Path,
+        *,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> None: ...

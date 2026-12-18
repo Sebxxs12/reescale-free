@@ -95,3 +95,16 @@ class JobSettings:
     interpolation_scale: int = 2
     rife_model: str = "rife-v4"
     temporal_tta: bool = False
+
+
+@dataclass(frozen=True)
+class EngineRelease:
+    """Pinned upstream release archive for an external AI upscaling engine."""
+
+    name: str
+    version: str
+    platform: str
+    url: str
+    size_bytes: int
+    sha256: str
+    executable_name: str
