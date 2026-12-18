@@ -19,7 +19,12 @@ from pathlib import Path
 
 from . import __version__
 from .adapters.disk import DiskSpaceChecker as DiskSpaceCheckerAdapter
-from .adapters.ffmpeg import FFmpegCommandBuilder, FFmpegCommandError, FFmpegLabImageBuilder
+from .adapters.ffmpeg import (
+    FFmpegCommandBuilder,
+    FFmpegCommandError,
+    FFmpegLabImageBuilder,
+    detect_ffmpeg_filters,
+)
 from .adapters.ffprobe import FFprobeAdapter, FFprobeError
 from .adapters.idet import FFmpegIdetAdapter, ScanDetectionError
 from .adapters.realesrgan import RealESRGANDiagnostics, RealESRGANEngine, RealESRGANError
@@ -171,8 +176,19 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument(
                 "--denoise",
+                nargs="?",
+                const="light",
+                default="off",
+                choices=("off", "light", "medium", "strong", "auto"),
+                help=(
+                    "pre-upscale denoise/deblock level (bare --denoise = light; "
+                    "auto enables medium + deband for <400 kb/s or <=480p sources)"
+                ),
+            )
+            command.add_argument(
+                "--deband",
                 action="store_true",
-                help="apply the light hqdn3d denoiser",
+                help="apply light debanding after upscaling before the 10-bit encode",
             )
             command.add_argument(
                 "--codec",
@@ -233,7 +249,7 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument(
                 "--profile",
-                choices=("dvd-anime", "web-anime", "fast", "quality"),
+                choices=("dvd-anime", "web-anime", "web-anime-compressed", "fast", "quality"),
                 help="named settings profile",
             )
             command.add_argument("--config", type=Path, help="TOML configuration file")
@@ -265,7 +281,14 @@ def build_parser() -> argparse.ArgumentParser:
                 choices=("auto", "off", "force"),
                 default=None,
             )
-            command.add_argument("--denoise", action="store_true", default=None)
+            command.add_argument(
+                "--denoise",
+                nargs="?",
+                const="light",
+                default=None,
+                choices=("off", "light", "medium", "strong", "auto"),
+            )
+            command.add_argument("--deband", action="store_true", default=None)
             command.add_argument(
                 "--codec",
                 choices=("libx265", "libx264"),
@@ -337,7 +360,19 @@ def build_parser() -> argparse.ArgumentParser:
                 default="auto",
                 help="pre-processing mode (default: auto)",
             )
-            command.add_argument("--denoise", action="store_true", help="apply hqdn3d denoiser")
+            command.add_argument(
+                "--denoise",
+                nargs="?",
+                const="light",
+                default="off",
+                choices=("off", "light", "medium", "strong", "auto"),
+                help="pre-upscale denoise/deblock level",
+            )
+            command.add_argument(
+                "--deband",
+                action="store_true",
+                help="apply light debanding after upscaling",
+            )
             command.add_argument(
                 "--realesrgan-path",
                 metavar="PATH",
@@ -416,6 +451,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
             crf=args.crf,
             deinterlace=args.deinterlace,
             denoise=args.denoise,
+            deband=args.deband,
             gpu_id=args.gpu,
             tile_size=args.tile_size,
             frame_format=args.frame_format,
@@ -427,7 +463,12 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
         )
         reader = FFprobeAdapter(runner, ffprobe)
         scan_detector = FFmpegIdetAdapter(runner, ffmpeg)
-        command_builder = FFmpegCommandBuilder(ffmpeg)
+        available_filters = (
+            detect_ffmpeg_filters(runner, ffmpeg)
+            if settings.denoise in {"strong", "auto"} or settings.deband
+            else None
+        )
+        command_builder = FFmpegCommandBuilder(ffmpeg, available_filters=available_filters)
         commands: tuple[tuple[str, ...], ...]
         if choice.engine == "lanczos":
             commands = (
@@ -443,6 +484,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
                     dry_run=args.dry_run,
                     preview_start=args.preview_start,
                     preview_seconds=args.preview_seconds,
+                    log=lambda message: print(message, file=sys.stderr),
                 ),
             )
         else:
@@ -537,6 +579,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
                 "chunk_size": args.chunk_size,
                 "deinterlace": args.deinterlace,
                 "denoise": args.denoise,
+                "deband": args.deband,
                 "codec": args.codec,
                 "crf": args.crf,
             },
@@ -571,7 +614,12 @@ def _cmd_batch(args: argparse.Namespace) -> int:
 
         reader = FFprobeAdapter(runner, ffprobe)
         detector = FFmpegIdetAdapter(runner, ffmpeg)
-        builder = FFmpegCommandBuilder(ffmpeg)
+        available_filters = (
+            detect_ffmpeg_filters(runner, ffmpeg)
+            if settings.denoise in {"strong", "auto"} or settings.deband
+            else None
+        )
+        builder = FFmpegCommandBuilder(ffmpeg, available_filters=available_filters)
 
         def processor(source: Path, output: Path) -> None:
             if settings.engine == "lanczos":
@@ -690,6 +738,11 @@ def _cmd_lab(args: argparse.Namespace) -> int:
         realesrgan_path = locator.which(realesrgan_spec)
         engine = RealESRGANEngine(runner, realesrgan_path) if realesrgan_path is not None else None
 
+        available_filters = (
+            detect_ffmpeg_filters(runner, ffmpeg)
+            if args.denoise in {"strong", "auto"} or args.deband
+            else None
+        )
         result = run_lab(
             args.file,
             args.out,
@@ -697,7 +750,7 @@ def _cmd_lab(args: argparse.Namespace) -> int:
             variants=variants,
             reader=FFprobeAdapter(runner, ffprobe),
             scan_detector=FFmpegIdetAdapter(runner, ffmpeg),
-            command_builder=FFmpegCommandBuilder(ffmpeg),
+            command_builder=FFmpegCommandBuilder(ffmpeg, available_filters=available_filters),
             lab_builder=FFmpegLabImageBuilder(ffmpeg),
             runner=runner,
             engine=engine,
@@ -709,6 +762,7 @@ def _cmd_lab(args: argparse.Namespace) -> int:
             tile_size=args.tile_size,
             deinterlace=args.deinterlace,
             denoise=args.denoise,
+            deband=args.deband,
             log=lambda message: print(message, file=sys.stderr),
         )
     except (

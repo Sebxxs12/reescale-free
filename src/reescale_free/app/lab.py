@@ -66,7 +66,8 @@ def run_lab(
     gpu_id: int = 0,
     tile_size: int = 0,
     deinterlace: str = "auto",
-    denoise: bool = False,
+    denoise: bool | str = False,
+    deband: bool = False,
     log: Callable[[str], None] | None = None,
 ) -> LabResult:
     """Render short clips for each variant, extract synchronized crops, and build the lab."""
@@ -136,6 +137,7 @@ def run_lab(
                     crf=18,
                     deinterlace=deinterlace,
                     denoise=denoise,
+                    deband=deband,
                 )
                 upscale_lanczos(
                     input_path,
@@ -160,6 +162,7 @@ def run_lab(
                     crf=18,
                     deinterlace=deinterlace,
                     denoise=denoise,
+                    deband=deband,
                     gpu_id=gpu_id,
                     tile_size=tile_size,
                 )

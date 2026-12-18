@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from fractions import Fraction
 from pathlib import Path
 
 from ..domain.aspect import target_dimensions
-from ..domain.filters import choose_filter_chain
+from ..domain.filters import choose_filter_chain, deband_filter
 from ..domain.lab import CropRegion
 from ..domain.models import JobSettings, MediaInfo
+from ..domain.tooling import parse_listing_names
+from ..ports import CommandRunner
 
 SUPPORTED_VIDEO_CODECS = frozenset({"libx264", "libx265"})
 MIN_CRF = 0
@@ -21,11 +23,27 @@ class FFmpegCommandError(ValueError):
     """Raised when an encode command cannot be built from the supplied settings."""
 
 
+def detect_ffmpeg_filters(runner: CommandRunner, executable: str) -> frozenset[str]:
+    """Return the set of filter names supported by ``executable`` (empty on failure)."""
+    result = runner.run((executable, "-hide_banner", "-filters"), timeout=15.0)
+    if not result.ok:
+        return frozenset()
+    return parse_listing_names(result.stdout)
+
+
 class FFmpegCommandBuilder:
     """Build FFmpeg commands without executing them or invoking a shell."""
 
-    def __init__(self, executable: str) -> None:
+    def __init__(
+        self,
+        executable: str,
+        *,
+        available_filters: Collection[str] | None = None,
+    ) -> None:
         self._executable = executable
+        self._available_filters = (
+            frozenset(available_filters) if available_filters is not None else None
+        )
 
     def build(
         self,
@@ -40,7 +58,10 @@ class FFmpegCommandBuilder:
     ) -> tuple[str, ...]:
         width, height = self._encode_dimensions(media_info, settings)
         filters = self._preprocessing_filters(media_info, settings)
-        filters = (*filters, f"scale={width}:{height}:flags=lanczos", "setsar=1")
+        post = [f"scale={width}:{height}:flags=lanczos", "setsar=1"]
+        if settings.deband:
+            post.append(deband_filter(self._available_filters))
+        filters = (*filters, *post)
 
         if preview_start < 0:
             raise FFmpegCommandError("preview start must be zero or greater")
@@ -164,6 +185,9 @@ class FFmpegCommandBuilder:
             command.extend(("-ss", f"{preview_start:g}"))
         if preview_seconds is not None:
             command.extend(("-t", f"{preview_seconds:g}"))
+        post_filters = [f"scale={width}:{height}:flags=lanczos", "setsar=1"]
+        if settings.deband:
+            post_filters.append(deband_filter(self._available_filters))
         command.extend(
             (
                 "-i",
@@ -179,7 +203,7 @@ class FFmpegCommandBuilder:
                 "-map_chapters",
                 "1",
                 "-vf",
-                f"scale={width}:{height}:flags=lanczos,setsar=1",
+                ",".join(post_filters),
                 "-c:v",
                 settings.codec,
                 "-pix_fmt",
@@ -214,13 +238,15 @@ class FFmpegCommandBuilder:
         except ValueError as exc:
             raise FFmpegCommandError(str(exc)) from exc
 
-    @staticmethod
-    def _preprocessing_filters(media_info: MediaInfo, settings: JobSettings) -> tuple[str, ...]:
+    def _preprocessing_filters(
+        self, media_info: MediaInfo, settings: JobSettings
+    ) -> tuple[str, ...]:
         try:
             return choose_filter_chain(
                 media_info.scan_type,
                 deinterlace=settings.deinterlace,
                 denoise=settings.denoise,
+                available_filters=self._available_filters,
             )
         except ValueError as exc:
             raise FFmpegCommandError(str(exc)) from exc

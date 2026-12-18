@@ -98,6 +98,10 @@ def parse_ffprobe_json(path: Path, output: str) -> MediaInfo:
     if not isinstance(field_order, str) or not field_order.strip():
         field_order = "unknown"
 
+    bitrate_kbps = _parse_bitrate_kbps(video.get("bit_rate"))
+    if bitrate_kbps is None:
+        bitrate_kbps = _parse_bitrate_kbps(format_info.get("bit_rate"))
+
     return MediaInfo(
         path=path,
         width=width,
@@ -110,7 +114,20 @@ def parse_ffprobe_json(path: Path, output: str) -> MediaInfo:
         sar=sar,
         dar=dar,
         streams=streams,
+        bitrate_kbps=bitrate_kbps,
     )
+
+
+def _parse_bitrate_kbps(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        bps = int(str(value).strip())
+    except ValueError:
+        return None
+    if bps <= 0:
+        return None
+    return max(1, round(bps / 1000))
 
 
 def _parse_stream(stream: object) -> StreamInfo:
