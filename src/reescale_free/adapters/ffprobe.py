@@ -115,6 +115,9 @@ def parse_ffprobe_json(path: Path, output: str) -> MediaInfo:
         dar=dar,
         streams=streams,
         bitrate_kbps=bitrate_kbps,
+        color_space=_string_or_unknown(video.get("color_space")).casefold(),
+        color_primaries=_string_or_unknown(video.get("color_primaries")).casefold(),
+        color_transfer=_string_or_unknown(video.get("color_transfer")).casefold(),
     )
 
 

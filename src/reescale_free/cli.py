@@ -191,6 +191,15 @@ def build_parser() -> argparse.ArgumentParser:
                 help="apply light debanding after upscaling before the 10-bit encode",
             )
             command.add_argument(
+                "--color-matrix",
+                choices=("auto", "bt601", "bt709"),
+                default="auto",
+                help=(
+                    "source YUV colour matrix (default: auto = bt601 for untagged <=576p, "
+                    "bt709 otherwise; output is always tagged bt709)"
+                ),
+            )
+            command.add_argument(
                 "--codec",
                 choices=("libx265", "libx264"),
                 default="libx265",
@@ -289,6 +298,11 @@ def build_parser() -> argparse.ArgumentParser:
                 choices=("off", "light", "medium", "strong", "auto"),
             )
             command.add_argument("--deband", action="store_true", default=None)
+            command.add_argument(
+                "--color-matrix",
+                choices=("auto", "bt601", "bt709"),
+                default=None,
+            )
             command.add_argument(
                 "--codec",
                 choices=("libx265", "libx264"),
@@ -452,6 +466,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
             deinterlace=args.deinterlace,
             denoise=args.denoise,
             deband=args.deband,
+            color_matrix=args.color_matrix,
             gpu_id=args.gpu,
             tile_size=args.tile_size,
             frame_format=args.frame_format,
@@ -580,6 +595,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
                 "deinterlace": args.deinterlace,
                 "denoise": args.denoise,
                 "deband": args.deband,
+                "color_matrix": args.color_matrix,
                 "codec": args.codec,
                 "crf": args.crf,
             },

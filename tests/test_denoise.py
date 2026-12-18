@@ -125,7 +125,7 @@ def test_command_builder_places_denoise_before_extract_and_deband_before_encode(
     )
     encode_vf = encode[encode.index("-vf") + 1]
     assert encode_vf.endswith(DEBAND_FILTER)
-    assert "scale=1920:1080:flags=lanczos,setsar=1," in encode_vf
+    assert "scale=1920:1080:flags=lanczos:out_color_matrix=bt709,setsar=1," in encode_vf
 
 
 def test_ffprobe_parses_video_bitrate_kbps() -> None:

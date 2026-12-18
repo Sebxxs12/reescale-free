@@ -7,7 +7,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from ..domain.aspect import target_dimensions
-from ..domain.filters import choose_filter_chain, deband_filter
+from ..domain.filters import choose_filter_chain, deband_filter, resolve_in_color_matrix
 from ..domain.lab import CropRegion
 from ..domain.models import JobSettings, MediaInfo
 from ..domain.tooling import parse_listing_names
@@ -57,8 +57,13 @@ class FFmpegCommandBuilder:
         preview_seconds: float | None = None,
     ) -> tuple[str, ...]:
         width, height = self._encode_dimensions(media_info, settings)
+        in_matrix = self._color_matrix(media_info, settings)
         filters = self._preprocessing_filters(media_info, settings)
-        post = [f"scale={width}:{height}:flags=lanczos", "setsar=1"]
+        post = [
+            f"scale={width}:{height}:flags=lanczos:in_color_matrix={in_matrix}:out_color_matrix=bt709",
+            "setsar=1",
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        ]
         if settings.deband:
             post.append(deband_filter(self._available_filters))
         filters = (*filters, *post)
@@ -97,6 +102,12 @@ class FFmpegCommandBuilder:
                 settings.codec,
                 "-pix_fmt",
                 "yuv420p10le",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
                 "-crf",
                 str(settings.crf),
                 "-c:a",
@@ -185,7 +196,11 @@ class FFmpegCommandBuilder:
             command.extend(("-ss", f"{preview_start:g}"))
         if preview_seconds is not None:
             command.extend(("-t", f"{preview_seconds:g}"))
-        post_filters = [f"scale={width}:{height}:flags=lanczos", "setsar=1"]
+        post_filters = [
+            f"scale={width}:{height}:flags=lanczos:out_color_matrix=bt709",
+            "setsar=1",
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        ]
         if settings.deband:
             post_filters.append(deband_filter(self._available_filters))
         command.extend(
@@ -208,6 +223,12 @@ class FFmpegCommandBuilder:
                 settings.codec,
                 "-pix_fmt",
                 "yuv420p10le",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
                 "-crf",
                 str(settings.crf),
                 "-c:a",
@@ -234,6 +255,17 @@ class FFmpegCommandBuilder:
                 media_info.height,
                 media_info.sar,
                 settings.target_height,
+            )
+        except ValueError as exc:
+            raise FFmpegCommandError(str(exc)) from exc
+
+    @staticmethod
+    def _color_matrix(media_info: MediaInfo, settings: JobSettings) -> str:
+        try:
+            return resolve_in_color_matrix(
+                settings.color_matrix,
+                height=media_info.height,
+                color_space=media_info.color_space,
             )
         except ValueError as exc:
             raise FFmpegCommandError(str(exc)) from exc

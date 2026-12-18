@@ -10,6 +10,9 @@ from .models import ScanType
 
 DEINTERLACE_MODES = frozenset({"auto", "off", "force"})
 DENOISE_LEVELS = frozenset({"off", "light", "medium", "strong", "auto"})
+COLOR_MATRIX_MODES = frozenset({"auto", "bt601", "bt709"})
+SD_COLOR_HEIGHT_PX = 576
+_BT601_TAGS = frozenset({"bt601", "smpte170m", "bt470bg", "bt470m", "fcc"})
 
 DENOISE_FILTER = "hqdn3d=1.5:1.5:6:6"
 DEBLOCK_WEAK = "deblock=filter=weak:block=4"
@@ -112,6 +115,30 @@ def choose_filter_chain(
 
     filters.extend(denoise_filters(denoise, available_filters=available_filters))
     return tuple(filters)
+
+
+def resolve_in_color_matrix(
+    mode: str,
+    *,
+    height: int,
+    color_space: str = "unknown",
+) -> str:
+    """Choose the input colour matrix (``bt601`` or ``bt709``) for YUV conversion.
+
+    Untagged SD video (``height <= 576``) defaults to ``bt601``; HD defaults to ``bt709``.
+    """
+    normalized = mode.strip().lower()
+    if normalized not in COLOR_MATRIX_MODES:
+        allowed = ", ".join(sorted(COLOR_MATRIX_MODES))
+        raise ValueError(f"color_matrix must be one of: {allowed}")
+    if normalized != "auto":
+        return normalized
+    tag = color_space.strip().lower()
+    if tag == "bt709":
+        return "bt709"
+    if tag in _BT601_TAGS:
+        return "bt601"
+    return "bt601" if height <= SD_COLOR_HEIGHT_PX else "bt709"
 
 
 def processed_frame_rate(fps: float, filters: tuple[str, ...]) -> Fraction:

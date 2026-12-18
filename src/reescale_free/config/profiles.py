@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ..domain.filters import normalize_denoise
+from ..domain.filters import COLOR_MATRIX_MODES, normalize_denoise
 from ..domain.models import ENGINE_AUTO, SCALE_AUTO, JobSettings
 
 try:
@@ -167,6 +167,8 @@ def _validate_settings(settings: JobSettings) -> JobSettings:
         normalize_denoise(settings.denoise)
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
+    if settings.color_matrix not in COLOR_MATRIX_MODES:
+        raise ConfigError("color_matrix must be auto, bt601, or bt709")
     if settings.gpu_id < 0:
         raise ConfigError("gpu_id must be zero or greater")
     if settings.tile_size < 0:

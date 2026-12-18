@@ -203,7 +203,9 @@ def test_upscale_cli_dry_run_prints_encode_command(
     printed = capsys.readouterr().out
     assert "ffmpeg" in printed
     assert (
-        "bwdif=mode=send_field,hqdn3d=1.5:1.5:6:6,scale=1280:720:flags=lanczos,setsar=1" in printed
+        "bwdif=mode=send_field,hqdn3d=1.5:1.5:6:6,"
+        "scale=1280:720:flags=lanczos:in_color_matrix=bt709:out_color_matrix=bt709,"
+        "setsar=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709" in printed
     )
     assert str(output) in printed
     assert len(runner.calls) == 2
