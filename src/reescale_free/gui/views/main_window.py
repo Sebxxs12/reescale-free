@@ -14,6 +14,7 @@ try:
         QButtonGroup,
         QCheckBox,
         QComboBox,
+        QDoubleSpinBox,
         QFileDialog,
         QFrame,
         QGridLayout,
@@ -47,7 +48,8 @@ from ..presets import (
     source_verdict,
 )
 from ..theme import build_qss, get_tokens, load_fonts, resolve_theme_mode
-from ..worker import UpscaleWorker, detect_engine_status
+from ..widgets.split_viewer import SplitCompareWidget
+from ..worker import PreviewFrameWorker, UpscaleWorker, detect_engine_status
 
 
 class ReescaleMainWindow(QMainWindow):
@@ -61,6 +63,8 @@ class ReescaleMainWindow(QMainWindow):
         self.media_info: MediaInfo | None = None
         self.worker_thread: QThread | None = None
         self.worker: UpscaleWorker | None = None
+        self.preview_thread: QThread | None = None
+        self.preview_worker: PreviewFrameWorker | None = None
         self.theme_mode = resolve_theme_mode(theme_mode)
         self.active_preset = "clean"
         self._doctor_report = ""
@@ -143,22 +147,31 @@ class ReescaleMainWindow(QMainWindow):
         self.verdict_chip.setObjectName("chip")
         card_row.addWidget(self.verdict_chip)
 
+        self.preview_at = QDoubleSpinBox()
+        self.preview_at.setRange(0.0, 86400.0)
+        self.preview_at.setDecimals(1)
+        self.preview_at.setValue(1.0)
+        self.preview_at.setSuffix(" s")
+        self.preview_at.setToolTip("Timestamp for single-frame before/after preview")
+        card_row.addWidget(self.preview_at)
+
+        self.preview_frame_button = QPushButton("Preview frame")
+        self.preview_frame_button.clicked.connect(self.start_frame_preview)
+        card_row.addWidget(self.preview_frame_button)
+
         self.change_source_button = QPushButton("Change")
         self.change_source_button.clicked.connect(self.choose_source)
         card_row.addWidget(self.change_source_button)
         loaded_layout.addWidget(card)
 
-        previews = QHBoxLayout()
-        previews.setSpacing(12)
+        self.split_viewer = SplitCompareWidget()
+        loaded_layout.addWidget(self.split_viewer, 1)
+
+        # Compatibility labels (hidden, updated alongside split_viewer)
         self.source_preview = QLabel("Original")
         self.result_preview = QLabel("Result")
-        for preview in (self.source_preview, self.result_preview):
-            preview.setMinimumHeight(240)
-            preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            preview.setObjectName("preview")
-        previews.addWidget(self.source_preview, 1)
-        previews.addWidget(self.result_preview, 1)
-        loaded_layout.addLayout(previews, 1)
+        self.source_preview.setVisible(False)
+        self.result_preview.setVisible(False)
 
         self.zone1_stack.addWidget(loaded_page)
         root.addWidget(self.zone1_stack, 1)
@@ -401,6 +414,7 @@ class ReescaleMainWindow(QMainWindow):
         self.advanced_toggle.setIcon(load_icon("sliders", tokens.text))
         self.run_button.setIcon(load_icon("play", tokens.accent_text))
         self.open_folder_button.setIcon(load_icon("folder", tokens.text))
+        self.split_viewer.set_accent(tokens.accent)
 
     def toggle_theme(self) -> None:
         self.set_theme("light" if self.theme_mode == "dark" else "dark")
@@ -442,13 +456,42 @@ class ReescaleMainWindow(QMainWindow):
         if preview is not None:
             pixmap = QPixmap(str(preview))
             if not pixmap.isNull():
-                self.source_preview.setPixmap(
-                    pixmap.scaled(
-                        self.source_preview.size(),
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                )
+                self.split_viewer.set_images(pixmap, pixmap)
+                self.source_preview.setPixmap(pixmap)
+
+    def start_frame_preview(self) -> None:
+        if self.source_path is None:
+            return
+        self.preview_frame_button.setEnabled(False)
+        self.status.setText("Rendering 1-frame A/B preview · 処理中")
+        self.preview_thread = QThread(self)
+        self.preview_worker = PreviewFrameWorker(
+            self.source_path,
+            self.preview_at.value(),
+            self.build_job_settings(),
+        )
+        self.preview_worker.moveToThread(self.preview_thread)
+        self.preview_thread.started.connect(self.preview_worker.run)
+        self.preview_worker.ready.connect(self._frame_preview_ready)
+        self.preview_worker.failed.connect(self._frame_preview_failed)
+        self.preview_thread.start()
+
+    def _frame_preview_ready(self, before_path: str, after_path: str, summary: str) -> None:
+        before_pm = QPixmap(before_path)
+        after_pm = QPixmap(after_path)
+        if not before_pm.isNull() and not after_pm.isNull():
+            self.split_viewer.set_images(before_pm, after_pm)
+        self.status.setText(f"{summary} · 完了")
+        self.preview_frame_button.setEnabled(True)
+        if self.preview_thread is not None:
+            self.preview_thread.quit()
+
+    def _frame_preview_failed(self, message: str) -> None:
+        self.status.setText("Preview failed · エラー")
+        self.preview_frame_button.setEnabled(True)
+        QMessageBox.warning(self, "Preview failed", message)
+        if self.preview_thread is not None:
+            self.preview_thread.quit()
 
     def _probe_source(self, media: Path) -> MediaInfo | None:
         ffprobe = PathToolLocator().which("ffprobe")
@@ -559,13 +602,9 @@ class ReescaleMainWindow(QMainWindow):
     def _set_result_preview(self, frame: str) -> None:
         pixmap = QPixmap(frame)
         if not pixmap.isNull():
-            self.result_preview.setPixmap(
-                pixmap.scaled(
-                    self.result_preview.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
+            before = self.split_viewer.canvas.before_pixmap
+            self.split_viewer.set_images(before if not before.isNull() else pixmap, pixmap)
+            self.result_preview.setPixmap(pixmap)
 
     def _job_succeeded(self, output: str) -> None:
         self.progress.setValue(100)

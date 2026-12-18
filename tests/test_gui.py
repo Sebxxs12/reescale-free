@@ -196,3 +196,32 @@ def test_u3_three_zone_layout_presets_resolution_and_advanced_drawer() -> None:
         assert not window.advanced_drawer.isHidden()
     finally:
         window.close()
+
+
+def test_u4_split_compare_widget_zoom_and_nearest_neighbour() -> None:
+    _ensure_qapp()
+    from PySide6.QtGui import QPixmap
+
+    from reescale_free.gui.widgets.split_viewer import SplitCompareWidget
+
+    viewer = SplitCompareWidget()
+    try:
+        before = QPixmap(64, 36)
+        after = QPixmap(128, 72)
+        viewer.set_images(before, after)
+        assert viewer.canvas.split_ratio == 0.5
+        assert not viewer.canvas.uses_nearest_neighbour
+
+        viewer.slider.setValue(25)
+        assert viewer.canvas.split_ratio == pytest.approx(0.25)
+
+        viewer.set_zoom(3.0)
+        assert viewer.canvas.uses_nearest_neighbour
+        assert "300%" in viewer.zoom_label.text()
+        assert "nearest" in viewer.zoom_label.text()
+
+        viewer.reset_view()
+        assert viewer.canvas.zoom == 1.0
+        assert viewer.canvas.split_ratio == 0.5
+    finally:
+        viewer.close()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -27,7 +28,9 @@ from ..adapters.userdata import engine_dir
 from ..app.doctor import format_report, run_doctor
 from ..app.engine import resolve_engine
 from ..app.upscale import upscale_lanczos, upscale_realesrgan
-from ..domain.models import JobSettings
+from ..domain.aspect import auto_model_scale, target_dimensions
+from ..domain.filters import choose_filter_chain, deband_filter, resolve_denoise_level
+from ..domain.models import SCALE_AUTO, JobSettings
 from ..domain.tooling import REQUIRED_MODEL_FILES
 
 REALESRGAN_ENV = "REESCALE_REALESRGAN"
@@ -219,3 +222,160 @@ def detect_engine_status(*, run_smoke: bool = False) -> tuple[bool, str, str]:
         return (False, "AI GPU check failed", format_report(report_obj))
 
     return (True, "AI ready · Real-ESRGAN", "")
+
+
+class PreviewFrameWorker(QObject):
+    """Upscale a single frame at ``timestamp_s`` for fast before/after inspection."""
+
+    ready = Signal(str, str, str)  # (before_png, after_png, summary)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        source: Path,
+        timestamp_s: float,
+        settings: JobSettings,
+    ) -> None:
+        super().__init__()
+        self.source = source
+        self.timestamp_s = max(0.0, timestamp_s)
+        self.settings = settings
+
+    def run(self) -> None:
+        try:
+            runner = SubprocessRunner()
+            locator = PathToolLocator()
+            ffmpeg = locator.which("ffmpeg")
+            ffprobe = locator.which("ffprobe")
+            if ffmpeg is None or ffprobe is None:
+                raise RuntimeError("FFmpeg and ffprobe are required for frame preview")
+
+            info = FFprobeAdapter(runner, ffprobe).read(self.source)
+            dst_w, dst_h = target_dimensions(
+                info.width, info.height, info.sar, self.settings.target_height
+            )
+            level, auto_deband, _ = resolve_denoise_level(
+                self.settings.denoise, height=info.height, bitrate_kbps=info.bitrate_kbps
+            )
+            use_deband = self.settings.deband or auto_deband
+            available = (
+                detect_ffmpeg_filters(runner, ffmpeg) if level == "strong" or use_deband else None
+            )
+            pre_filters = choose_filter_chain(
+                info.scan_type,
+                deinterlace=self.settings.deinterlace,
+                denoise=level,
+                available_filters=available,
+            )
+
+            work = Path(tempfile.mkdtemp(prefix="reescale_frame_preview_"))
+            raw_dir = work / "in"
+            up_dir = work / "up"
+            raw_dir.mkdir()
+            up_dir.mkdir()
+            raw_frame = raw_dir / "frame.png"
+            before_png = work / "before.png"
+            after_png = work / "after.png"
+
+            # 1. Extract source frame (untouched) scaled with nearest-neighbour for honest "before"
+            r_before = runner.run(
+                (
+                    ffmpeg,
+                    "-hide_banner",
+                    "-nostdin",
+                    "-y",
+                    "-ss",
+                    f"{self.timestamp_s:g}",
+                    "-i",
+                    str(self.source),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    f"scale={dst_w}:{dst_h}:flags=neighbor,setsar=1",
+                    str(before_png),
+                )
+            )
+            if not r_before.ok or not before_png.is_file():
+                raise RuntimeError("Could not extract source preview frame")
+
+            # 2. Extract preprocessed frame for engine input
+            extract_cmd = [
+                ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-y",
+                "-ss",
+                f"{self.timestamp_s:g}",
+                "-i",
+                str(self.source),
+                "-frames:v",
+                "1",
+            ]
+            if pre_filters:
+                extract_cmd.extend(("-vf", ",".join(pre_filters)))
+            extract_cmd.append(str(raw_frame))
+            r_raw = runner.run(extract_cmd)
+            if not r_raw.ok or not raw_frame.is_file():
+                raise RuntimeError("Could not preprocess preview frame")
+
+            # 3. Upscale the single frame
+            choice = resolve_engine(
+                self.settings.engine,
+                locator,
+                binary_name=REALESRGAN_BINARY,
+                env_var=REALESRGAN_ENV,
+                env_path=os.environ.get(REALESRGAN_ENV),
+            )
+            post = [f"scale={dst_w}:{dst_h}:flags=lanczos", "setsar=1"]
+            if use_deband:
+                post.append(deband_filter(available))
+
+            if choice.engine == "realesrgan" and choice.realesrgan_path is not None:
+                supported = (2, 3, 4) if self.settings.model == "realesr-animevideov3" else (4,)
+                scale = (
+                    auto_model_scale(info.height, self.settings.target_height, supported)
+                    if self.settings.scale == SCALE_AUTO
+                    else self.settings.scale
+                )
+                ai_settings = replace(self.settings, engine="realesrgan", scale=scale)
+                RealESRGANEngine(runner, choice.realesrgan_path).upscale_frames(
+                    raw_dir, up_dir, ai_settings
+                )
+                ai_frame = up_dir / "frame.png"
+                r_fit = runner.run(
+                    (
+                        ffmpeg,
+                        "-hide_banner",
+                        "-nostdin",
+                        "-y",
+                        "-i",
+                        str(ai_frame),
+                        "-vf",
+                        ",".join(post),
+                        str(after_png),
+                    )
+                )
+                if not r_fit.ok or not after_png.is_file():
+                    raise RuntimeError("Could not fit upscaled preview frame")
+                summary = f"Preview @ {self.timestamp_s:g}s · {ai_settings.model} ({scale}x)"
+            else:
+                r_lanczos = runner.run(
+                    (
+                        ffmpeg,
+                        "-hide_banner",
+                        "-nostdin",
+                        "-y",
+                        "-i",
+                        str(raw_frame),
+                        "-vf",
+                        ",".join(post),
+                        str(after_png),
+                    )
+                )
+                if not r_lanczos.ok or not after_png.is_file():
+                    raise RuntimeError("Could not render Lanczos preview frame")
+                summary = f"Preview @ {self.timestamp_s:g}s · Lanczos"
+
+            self.ready.emit(str(before_png), str(after_png), summary)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
