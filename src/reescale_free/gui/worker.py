@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import os
 import tempfile
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -41,6 +43,7 @@ RIFE_BINARY = "rife-ncnn-vulkan"
 
 class UpscaleWorker(QObject):
     started = Signal(str)
+    stage = Signal(str, str)  # (stage_key: extract|upscale|encode|concat, detail)
     progress = Signal(int, str)
     preview = Signal(str)
     succeeded = Signal(str)
@@ -123,41 +126,104 @@ class UpscaleWorker(QObject):
                     interpolator = RIFEInterpolator(runner, rife)
 
                 started_at = time.monotonic()
+                workspace = self.output.parent / f".{self.output.name}.reescale_free"
+                probe_info = reader.read(self.source)
+                est_total = max(1, math.ceil(probe_info.duration_s * probe_info.fps))
+                interp_mult = (
+                    self.settings.interpolation_scale
+                    if self.settings.interpolation == "rife"
+                    else 1
+                )
+                est_total *= interp_mult
+                live_state: dict[str, int] = {"chunk_idx": 0, "done_before": 0}
+                stop_monitor = threading.Event()
+
+                def _fmt_eta(seconds: float) -> str:
+                    secs = max(0, int(seconds))
+                    mins, rem = divmod(secs, 60)
+                    hours, mins = divmod(mins, 60)
+                    if hours > 0:
+                        return f"{hours}h {mins:02d}m"
+                    return f"{mins}m {rem:02d}s" if mins > 0 else f"{rem}s"
+
+                def _monitor_live_frames() -> None:
+                    ext = self.settings.frame_format
+                    last_seen = -1
+                    last_preview_at = 0.0
+                    while not stop_monitor.wait(0.5):
+                        idx = live_state["chunk_idx"]
+                        chunk_dir = workspace / f"chunk_{idx:05d}"
+                        out_dir = chunk_dir / ("unique_out" if self.settings.dedup else "output")
+                        if not out_dir.is_dir():
+                            continue
+                        files = sorted(out_dir.glob(f"frame_*.{ext}"))
+                        count = len(files)
+                        if count <= 0:
+                            continue
+                        global_done = min(
+                            est_total,
+                            live_state["done_before"] + count * interp_mult,
+                        )
+                        if global_done == last_seen:
+                            continue
+                        last_seen = global_done
+                        elapsed = max(time.monotonic() - started_at, 0.1)
+                        fps = global_done / elapsed
+                        eta = (est_total - global_done) / fps if fps > 0 else 0.0
+                        pct = max(1, min(99, round(global_done * 100 / est_total)))
+                        self.progress.emit(
+                            pct,
+                            f"AI · {global_done}/{est_total} frames · "
+                            f"{fps:.1f} fps · ETA {_fmt_eta(eta)}",
+                        )
+                        now = time.monotonic()
+                        if files and now - last_preview_at >= 2.0:
+                            last_preview_at = now
+                            self.preview.emit(str(files[-1]))
+
+                def report_stage(key: str, chunk_num: int, total_chunks: int, detail: str) -> None:
+                    live_state["chunk_idx"] = max(0, chunk_num - 1)
+                    self.stage.emit(key, detail)
 
                 def report_progress(done: int, total: int) -> None:
+                    live_state["done_before"] = done
                     percent = max(1, min(99, round(done * 100 / total)))
                     elapsed = max(time.monotonic() - started_at, 0.001)
                     fps = done / elapsed
                     eta_s = max(total - done, 0) / fps if fps > 0 else 0.0
                     self.progress.emit(
                         percent,
-                        f"Upscale · {done}/{total} frames · {fps:.1f} fps · ETA {eta_s:.0f}s",
+                        f"Chunk done · {done}/{total} frames · "
+                        f"{fps:.1f} fps · ETA {_fmt_eta(eta_s)}",
                     )
-                    frame = (
-                        self.output.parent
-                        / f".{self.output.name}.reescale_free"
-                        / f"latest_preview.{self.settings.frame_format}"
-                    )
+                    frame = workspace / f"latest_preview.{self.settings.frame_format}"
                     if frame.exists():
                         self.preview.emit(str(frame))
 
-                upscale_realesrgan(
-                    self.source,
-                    self.output,
-                    self.settings,
-                    reader=reader,
-                    scan_detector=detector,
-                    command_builder=builder,
-                    engine=RealESRGANEngine(runner, realesrgan),
-                    runner=runner,
-                    force=True,
-                    resume=False,
-                    state_store=JSONStateStore(self.output.parent / ".reescale_state.json"),
-                    disk_checker=DiskSpaceCheckerAdapter(),
-                    progress=report_progress,
-                    interpolator=interpolator,
-                    log=self.started.emit,
-                )
+                monitor = threading.Thread(target=_monitor_live_frames, daemon=True)
+                monitor.start()
+                try:
+                    upscale_realesrgan(
+                        self.source,
+                        self.output,
+                        self.settings,
+                        reader=reader,
+                        scan_detector=detector,
+                        command_builder=builder,
+                        engine=RealESRGANEngine(runner, realesrgan),
+                        runner=runner,
+                        force=True,
+                        resume=False,
+                        state_store=JSONStateStore(self.output.parent / ".reescale_state.json"),
+                        disk_checker=DiskSpaceCheckerAdapter(),
+                        progress=report_progress,
+                        stage=report_stage,
+                        interpolator=interpolator,
+                        log=self.started.emit,
+                    )
+                finally:
+                    stop_monitor.set()
+                    monitor.join(timeout=1.5)
                 self.progress.emit(100, "AI upscale complete")
 
             self.succeeded.emit(str(self.output))

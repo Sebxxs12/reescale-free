@@ -500,3 +500,49 @@ def test_multi_chunk_pipeline_encodes_segments_and_concats_losslessly(tmp_path: 
     # 3 chunks: each extracted + encoded = 6 calls, plus 1 final concat = 7 calls.
     assert len(runner.calls) == 7
     assert not (tmp_path / f".{output.name}.reescale_free").exists()
+
+
+def test_dedup_upscales_only_unique_frames_and_reports_stages(tmp_path: Path) -> None:
+    source = tmp_path / "anime.mkv"
+    source.touch()
+    output = tmp_path / "out.mkv"
+    upscaled_counts: list[int] = []
+    stages: list[str] = []
+
+    class _PatternRunner(_FrameRunner):
+        def run(
+            self,
+            args: Sequence[str],
+            *,
+            timeout: float | None = None,
+        ) -> CommandResult:
+            command = tuple(args)
+            self.calls.append(command)
+            if "-fps_mode" in command:
+                pattern = Path(command[-1])
+                # 24 frames with only 4 distinct drawings (6x repeated each, like anime on 3s)
+                for idx in range(24):
+                    (pattern.parent / f"frame_{idx:08d}.png").write_bytes(
+                        f"drawing-{idx // 6}".encode()
+                    )
+            return CommandResult(command, 0)
+
+    class _CountingEngine(_CopyEngine):
+        def upscale_frames(self, src: Path, dst: Path, settings: JobSettings) -> None:
+            frames = sorted(src.glob("frame_*.png"))
+            upscaled_counts.append(len(frames))
+            super().upscale_frames(src, dst, settings)
+
+    upscale_realesrgan(
+        source,
+        output,
+        JobSettings(target_height=1080, engine="realesrgan", scale=2, dedup=True),
+        reader=_Reader(),
+        scan_detector=_ScanDetector(),
+        command_builder=FFmpegCommandBuilder("ffmpeg"),
+        engine=_CountingEngine(),
+        runner=_PatternRunner(),
+        stage=lambda key, _c, _t, _d: stages.append(key),
+    )
+    assert upscaled_counts == [4]
+    assert stages == ["extract", "upscale", "encode"]

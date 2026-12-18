@@ -158,6 +158,24 @@ QMainWindow, QWidget {{
     color: {t.text};
     font-size: {t.font_sm}px;
 }}
+#stepActive {{
+    background: {t.accent};
+    border: 1px solid {t.accent};
+    border-radius: {t.radius_sm}px;
+    padding: {t.space_xs}px {t.space_md}px;
+    color: {t.accent_text};
+    font-size: {t.font_sm}px;
+    font-weight: 700;
+}}
+#stepDone {{
+    background: {t.surface};
+    border: 1px solid {t.secondary};
+    border-radius: {t.radius_sm}px;
+    padding: {t.space_xs}px {t.space_md}px;
+    color: {t.text};
+    font-size: {t.font_sm}px;
+    font-weight: 600;
+}}
 #badgeReady {{
     background: {t.surface};
     border: 1px solid {t.success};
