@@ -10,6 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..domain.aspect import auto_model_scale, target_dimensions
+from ..domain.dedup import THUMB_BYTES, group_unique_indices
 from ..domain.filters import choose_filter_chain, processed_frame_rate, resolve_denoise_level
 from ..domain.models import SCALE_AUTO, JobSettings, MediaInfo
 from ..ports import (
@@ -296,8 +297,11 @@ def upscale_realesrgan(
         if settings.dedup:
             source_output_files = _upscale_deduplicated(
                 chunk_dir,
+                chunk_input,
                 chunk_output,
                 input_files,
+                command_builder=command_builder,
+                runner=runner,
                 engine=engine,
                 settings=settings,
                 chunk_index=chunk_index,
@@ -564,9 +568,12 @@ def _clear_directory(directory: Path) -> None:
 
 def _upscale_deduplicated(
     chunk_dir: Path,
+    chunk_input: Path,
     chunk_output: Path,
     input_files: tuple[Path, ...],
     *,
+    command_builder: EncodeCommandBuilder,
+    runner: CommandRunner,
     engine: UpscaleEngine,
     settings: JobSettings,
     chunk_index: int,
@@ -574,7 +581,7 @@ def _upscale_deduplicated(
     stage: Callable[[str, int, int, str], None] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> tuple[Path, ...]:
-    """Upscale only byte-unique frames in a chunk and mirror duplicates into ``chunk_output``."""
+    """Upscale only unique frames in a chunk (perceptual when enabled, else exact bytes)."""
     unique_in = chunk_dir / "unique_in"
     unique_out = chunk_dir / "unique_out"
     unique_in.mkdir(parents=True, exist_ok=True)
@@ -582,18 +589,39 @@ def _upscale_deduplicated(
     _clear_directory(unique_in)
     _clear_directory(unique_out)
 
-    digest_to_name: dict[bytes, str] = {}
+    rep_indices = _perceptual_mapping(
+        chunk_dir,
+        chunk_input,
+        input_files,
+        command_builder=command_builder,
+        runner=runner,
+        settings=settings,
+    )
+
     frame_mapping: list[tuple[Path, str]] = []
     unique_index = 0
-    for src_path in input_files:
-        digest = hashlib.blake2b(src_path.read_bytes(), digest_size=16).digest()
-        rep_name = digest_to_name.get(digest)
-        if rep_name is None:
-            rep_name = f"frame_{unique_index:08d}.{settings.frame_format}"
-            digest_to_name[digest] = rep_name
-            _link_or_copy(src_path, unique_in / rep_name)
-            unique_index += 1
-        frame_mapping.append((src_path, rep_name))
+    if rep_indices is not None:
+        rep_to_name: dict[int, str] = {}
+        for idx, src_path in enumerate(input_files):
+            rep_idx = rep_indices[idx]
+            rep_name = rep_to_name.get(rep_idx)
+            if rep_name is None:
+                rep_name = f"frame_{unique_index:08d}.{settings.frame_format}"
+                rep_to_name[rep_idx] = rep_name
+                _link_or_copy(input_files[rep_idx], unique_in / rep_name)
+                unique_index += 1
+            frame_mapping.append((src_path, rep_name))
+    else:
+        digest_to_name: dict[bytes, str] = {}
+        for src_path in input_files:
+            digest = hashlib.blake2b(src_path.read_bytes(), digest_size=16).digest()
+            rep_name = digest_to_name.get(digest)
+            if rep_name is None:
+                rep_name = f"frame_{unique_index:08d}.{settings.frame_format}"
+                digest_to_name[digest] = rep_name
+                _link_or_copy(src_path, unique_in / rep_name)
+                unique_index += 1
+            frame_mapping.append((src_path, rep_name))
 
     skipped = len(input_files) - unique_index
     if log is not None and skipped > 0:
@@ -622,6 +650,32 @@ def _upscale_deduplicated(
         _link_or_copy(unique_out / rep_name, dst_path)
         reconstructed.append(dst_path)
     return tuple(reconstructed)
+
+
+def _perceptual_mapping(
+    chunk_dir: Path,
+    chunk_input: Path,
+    input_files: tuple[Path, ...],
+    *,
+    command_builder: EncodeCommandBuilder,
+    runner: CommandRunner,
+    settings: JobSettings,
+) -> list[int] | None:
+    """Compute perceptual duplicate mapping via 32x18 FFmpeg thumbnails, or None to fall back."""
+    if settings.dedup_threshold <= 0.0 or len(input_files) < 2:
+        return None
+    raw_thumbs = chunk_dir / "thumbs.raw"
+    frame_pattern = chunk_input / f"frame_%08d.{settings.frame_format}"
+    result = runner.run(command_builder.build_extract_thumbnails(frame_pattern, raw_thumbs))
+    if not result.ok or not raw_thumbs.is_file():
+        return None
+    data = raw_thumbs.read_bytes()
+    raw_thumbs.unlink(missing_ok=True)
+    expected_len = len(input_files) * THUMB_BYTES
+    if len(data) != expected_len:
+        return None
+    thumbs = [data[i : i + THUMB_BYTES] for i in range(0, expected_len, THUMB_BYTES)]
+    return group_unique_indices(thumbs, mad_threshold=settings.dedup_threshold)
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:

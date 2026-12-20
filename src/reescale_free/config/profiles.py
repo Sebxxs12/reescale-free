@@ -157,8 +157,8 @@ def _validate_settings(settings: JobSettings) -> JobSettings:
         raise ConfigError("engine must be auto, lanczos or realesrgan")
     if settings.scale not in {SCALE_AUTO, 2, 3, 4}:
         raise ConfigError("scale must be auto (0), 2, 3, or 4")
-    if settings.codec not in {"libx264", "libx265"}:
-        raise ConfigError("codec must be libx264 or libx265")
+    if settings.codec not in {"libx264", "libx265", "hevc_nvenc", "h264_nvenc"}:
+        raise ConfigError("codec must be libx264, libx265, hevc_nvenc, or h264_nvenc")
     if not 0 <= settings.crf <= 51:
         raise ConfigError("crf must be between 0 and 51")
     if settings.deinterlace not in {"auto", "off", "force"}:
