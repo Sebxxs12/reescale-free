@@ -172,7 +172,13 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument(
                 "--dedup",
                 action="store_true",
-                help="skip upscaling byte-identical frames within each chunk (faster on anime)",
+                help="skip upscaling duplicate frames within each chunk (2x-3x faster on anime)",
+            )
+            command.add_argument(
+                "--dedup-threshold",
+                type=float,
+                default=0.8,
+                help="perceptual MAD threshold (0 = exact bytes only; default: 0.8)",
             )
             command.add_argument(
                 "--resume",
@@ -212,9 +218,9 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument(
                 "--codec",
-                choices=("libx265", "libx264"),
+                choices=("libx265", "libx264", "hevc_nvenc", "h264_nvenc"),
                 default="libx265",
-                help="video encoder (default: libx265)",
+                help="video encoder (default: libx265; hevc_nvenc uses NVIDIA GPU ~3x faster)",
             )
             command.add_argument("--crf", type=int, default=20, help="constant quality value")
             command.add_argument("--dry-run", action="store_true", help="print the command only")
@@ -316,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
             )
             command.add_argument(
                 "--codec",
-                choices=("libx265", "libx264"),
+                choices=("libx265", "libx264", "hevc_nvenc", "h264_nvenc"),
                 default=None,
             )
             command.add_argument("--crf", type=int, default=None)
@@ -496,6 +502,7 @@ def _cmd_upscale(args: argparse.Namespace) -> int:
             frame_format=args.frame_format,
             chunk_size=args.chunk_size,
             dedup=args.dedup,
+            dedup_threshold=args.dedup_threshold,
             interpolation=args.interpolation,
             interpolation_scale=args.interpolation_scale,
             rife_model=args.rife_model,

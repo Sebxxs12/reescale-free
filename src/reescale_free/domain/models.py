@@ -91,6 +91,7 @@ class JobSettings:
     frame_format: str = "png"
     chunk_size: int = 1000
     dedup: bool = False
+    dedup_threshold: float = 0.8
     interpolation: str = "off"
     interpolation_scale: int = 2
     rife_model: str = "rife-v4"

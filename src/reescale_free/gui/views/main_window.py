@@ -316,7 +316,10 @@ class ReescaleMainWindow(QMainWindow):
         self.target.setValue(1080)
         self.target.setSuffix(" px")
         self.codec = QComboBox()
-        self.codec.addItems(["libx265", "libx264"])
+        self.codec.addItems(["libx265", "hevc_nvenc", "libx264", "h264_nvenc"])
+        self.codec.setToolTip(
+            "hevc_nvenc uses NVIDIA GPU (~3x faster than libx265 CPU, slightly larger files)"
+        )
         self.crf = QSpinBox()
         self.crf.setRange(0, 51)
         self.crf.setValue(18)

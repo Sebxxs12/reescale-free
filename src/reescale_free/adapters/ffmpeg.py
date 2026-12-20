@@ -7,13 +7,15 @@ from fractions import Fraction
 from pathlib import Path
 
 from ..domain.aspect import target_dimensions
+from ..domain.dedup import THUMB_HEIGHT, THUMB_WIDTH
 from ..domain.filters import choose_filter_chain, deband_filter, resolve_in_color_matrix
 from ..domain.lab import CropRegion
 from ..domain.models import JobSettings, MediaInfo
 from ..domain.tooling import parse_listing_names
 from ..ports import CommandRunner
 
-SUPPORTED_VIDEO_CODECS = frozenset({"libx264", "libx265"})
+SUPPORTED_VIDEO_CODECS = frozenset({"libx264", "libx265", "hevc_nvenc", "h264_nvenc"})
+NVENC_CODECS = frozenset({"hevc_nvenc", "h264_nvenc"})
 MIN_CRF = 0
 MAX_CRF = 51
 SUPPORTED_FRAME_FORMATS = frozenset({"png", "jpg"})
@@ -26,6 +28,14 @@ class FFmpegCommandError(ValueError):
 def detect_ffmpeg_filters(runner: CommandRunner, executable: str) -> frozenset[str]:
     """Return the set of filter names supported by ``executable`` (empty on failure)."""
     result = runner.run((executable, "-hide_banner", "-filters"), timeout=15.0)
+    if not result.ok:
+        return frozenset()
+    return parse_listing_names(result.stdout)
+
+
+def detect_ffmpeg_encoders(runner: CommandRunner, executable: str) -> frozenset[str]:
+    """Return the set of encoder names supported by ``executable`` (empty on failure)."""
+    result = runner.run((executable, "-hide_banner", "-encoders"), timeout=15.0)
     if not result.ok:
         return frozenset()
     return parse_listing_names(result.stdout)
@@ -98,18 +108,7 @@ class FFmpegCommandBuilder:
                 "0",
                 "-vf",
                 ",".join(filters),
-                "-c:v",
-                settings.codec,
-                "-pix_fmt",
-                "yuv420p10le",
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "bt709",
-                "-crf",
-                str(settings.crf),
+                *self._video_encode_args(settings),
                 "-c:a",
                 "copy",
                 "-c:s",
@@ -219,18 +218,7 @@ class FFmpegCommandBuilder:
                 "1",
                 "-vf",
                 ",".join(post_filters),
-                "-c:v",
-                settings.codec,
-                "-pix_fmt",
-                "yuv420p10le",
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "bt709",
-                "-crf",
-                str(settings.crf),
+                *self._video_encode_args(settings),
                 "-c:a",
                 "copy",
                 "-c:s",
@@ -274,18 +262,7 @@ class FFmpegCommandBuilder:
             str(frame_pattern),
             "-vf",
             ",".join(post_filters),
-            "-c:v",
-            settings.codec,
-            "-pix_fmt",
-            "yuv420p10le",
-            "-colorspace",
-            "bt709",
-            "-color_primaries",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-crf",
-            str(settings.crf),
+            *self._video_encode_args(settings),
             "-an",
             "-sn",
             str(segment_path),
@@ -344,6 +321,80 @@ class FFmpegCommandBuilder:
             command.append("-shortest")
         command.append(str(output_path))
         return tuple(command)
+
+    def build_extract_thumbnails(
+        self,
+        frame_pattern: Path,
+        raw_output: Path,
+    ) -> tuple[str, ...]:
+        """Extract 32x18 grayscale raw thumbnails for fast perceptual frame deduplication."""
+        return (
+            self._executable,
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+            "-start_number",
+            "0",
+            "-i",
+            str(frame_pattern),
+            "-vf",
+            f"scale={THUMB_WIDTH}:{THUMB_HEIGHT},format=gray",
+            "-f",
+            "rawvideo",
+            str(raw_output),
+        )
+
+    @staticmethod
+    def _video_encode_args(settings: JobSettings) -> tuple[str, ...]:
+        color_tags = (
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+        )
+        if settings.codec == "hevc_nvenc":
+            return (
+                "-c:v",
+                "hevc_nvenc",
+                "-pix_fmt",
+                "p010le",
+                *color_tags,
+                "-preset",
+                "p4",
+                "-rc",
+                "vbr",
+                "-cq",
+                str(settings.crf),
+                "-b:v",
+                "0",
+            )
+        if settings.codec == "h264_nvenc":
+            return (
+                "-c:v",
+                "h264_nvenc",
+                "-pix_fmt",
+                "yuv420p",
+                *color_tags,
+                "-preset",
+                "p4",
+                "-rc",
+                "vbr",
+                "-cq",
+                str(settings.crf),
+                "-b:v",
+                "0",
+            )
+        return (
+            "-c:v",
+            settings.codec,
+            "-pix_fmt",
+            "yuv420p10le",
+            *color_tags,
+            "-crf",
+            str(settings.crf),
+        )
 
     @staticmethod
     def _encode_dimensions(media_info: MediaInfo, settings: JobSettings) -> tuple[int, int]:

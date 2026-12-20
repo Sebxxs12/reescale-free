@@ -104,6 +104,12 @@ class EncodeCommandBuilder(Protocol):
         preview_seconds: float | None = None,
     ) -> tuple[str, ...]: ...
 
+    def build_extract_thumbnails(
+        self,
+        frame_pattern: Path,
+        raw_output: Path,
+    ) -> tuple[str, ...]: ...
+
 
 class LabImageBuilder(Protocol):
     """Builds FFmpeg commands to crop frames with nearest-neighbour zoom and stack columns."""
